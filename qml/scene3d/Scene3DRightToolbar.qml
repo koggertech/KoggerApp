@@ -80,6 +80,8 @@ Item {
         z: 2
     }
 
+    KTutorialAnchor { key: "scene3d.toolbar"; target: buttonColumn }
+
     ColumnLayout {
         id: buttonColumn
         anchors.right: parent.right

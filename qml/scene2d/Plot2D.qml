@@ -944,6 +944,7 @@ WaterFall {
             onClicked: { if (typeof core !== "undefined" && core) core.requestDismissTransientUi(); settingsClicked() }
         }
     }
+    KTutorialAnchor { key: "scene2d.controls"; target: settingsRow }
     Item {
         id: echoViewState
         visible: false

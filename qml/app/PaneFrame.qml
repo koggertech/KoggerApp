@@ -4,6 +4,7 @@ import QtQuick.Window 2.15
 import Qt5Compat.GraphicalEffects
 import QtQuick.Effects
 import kqml_types 1.0
+import "LayoutRules.js" as Rules
 
 Item {
     id: paneItem
@@ -163,6 +164,8 @@ Item {
             color: "transparent"
             border.width: store.editableMode ? 1 : 0
             border.color: paneItem.isModeSelecting ? AppPalette.text : paneItem.paneData.color
+
+            KTutorialAnchor { key: "workspace.pane." + Rules.normalizedPaneMode(paneItem.paneData.mode) }
 
             Item {
                 id: paneCanvas

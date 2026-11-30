@@ -580,7 +580,6 @@ int main(int argc, char *argv[])
         emit langController.retranslated();
     });
     QObject::connect(&langController, &LanguageController::retranslated, &tutorial, &Tutorial::retranslate);
-    QObject::connect(&uiStateSerializer, &UIStateSerializer::settingsImported, &tutorial, &Tutorial::reloadProgress);
 
     QObject::connect(&theme, &Themes::interfaceChanged, &core, []() {
         core.setConsoleOutputEnabled(theme.consoleVisible());

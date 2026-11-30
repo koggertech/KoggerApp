@@ -358,6 +358,8 @@ Item {
                 ? headerRow.height + Tokens.spaceSm + bodyCol.implicitHeight + root.contentPadding
                 : headerRow.height
 
+        KTutorialAnchor { key: "settings.group." + root.stateKey }
+
         Behavior on height {
             enabled: root.bodyAnimated
             NumberAnimation { duration: Anim.disclosureMs; easing.type: Anim.disclosureEasing }

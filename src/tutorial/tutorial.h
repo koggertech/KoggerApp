@@ -50,7 +50,6 @@ public:
     QStringList loadErrors() const { return loadErrors_; }
 
     Q_INVOKABLE bool start(const QString& id);
-    Q_INVOKABLE bool resume(const QString& id);
     Q_INVOKABLE void stop();
     Q_INVOKABLE void finish();
     Q_INVOKABLE void advance();
@@ -68,11 +67,8 @@ public:
     Q_INVOKABLE QQuickItem* anchor(const QString& key) const;
     Q_INVOKABLE bool hasAnchor(const QString& key) const;
 
-    Q_INVOKABLE void resetProgress(const QString& id = QString());
-
 public slots:
     void retranslate();
-    void reloadProgress();
 
 signals:
     void scenariosChanged();
@@ -88,7 +84,6 @@ signals:
 private:
     struct Scenario {
         QString id;
-        int version = 1;
         bool devOnly = false;
         QString title;
         QJsonObject defaults;
@@ -96,14 +91,8 @@ private:
         QStringList stepIds;
     };
 
-    struct Progress {
-        bool completed = false;
-        QString checkpoint;
-    };
-
     bool parseScenario(const QString& filePath, Scenario& out, QStringList& errors) const;
     int indexOfScenario(const QString& id) const;
-    bool beginScenario(int scenarioIndex, int stepIndex);
     void moveForward(bool pushHistory);
     void enterStep(int index, bool pushHistory);
     void rebuildStep();
@@ -112,13 +101,8 @@ private:
     void resetTarget();
 
     QString translate(const Scenario& scenario, const QString& source) const;
-    Progress readStoredProgress(const Scenario& scenario) const;
-    Progress loadProgress(const Scenario& scenario) const;
-    void saveCheckpoint(const Scenario& scenario, const QString& stepId);
-    void saveCompleted(const Scenario& scenario);
 
     QList<Scenario> scenarios_;
-    QHash<QString, Progress> progress_;
     QStringList loadErrors_;
     QHash<QString, QList<QPointer<QQuickItem>>> anchors_;
     QPointer<QQuickWindow> window_;

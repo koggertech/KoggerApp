@@ -156,6 +156,10 @@ Item {
     readonly property bool _powerOffRevealOverride: _revealActiveKey === "powerOff"
     readonly property bool _showPowerOff: (Qt.platform.os === "linux" || _manualTesting) && (powerOffEnabled || _powerOffRevealOverride)
 
+    property bool tutorialEnabled: true
+    readonly property bool _tutorialRevealOverride: _revealActiveKey === "tutorial"
+    readonly property bool showTutorial: tutorialEnabled || _tutorialRevealOverride
+
     // Devices bound from MainWindow (deviceManagerWrapper.devs).
     // Status colors mirror ConnectionViewer link-row palette.
     property var devices: []
@@ -2142,6 +2146,26 @@ Item {
         }
     }
 
+    Component {
+        id: qaTutorialComp
+        KCircleIconButton {
+            width: root.controlHeight
+            height: root.controlHeight
+            iconSource: "qrc:/icons/ui/question-mark.svg"
+            iconTintColor: AppPalette.text
+            toolTipText: qsTr("Tutorial")
+            fillColor:        root.buttonFillColor
+            fillHoverColor:   root.buttonHoverColor
+            fillPressedColor: root.buttonPressedColor
+            borderColor:      root.buttonBorderColor
+            borderHoverColor: root.buttonHoverBorderColor
+            highlighted: root.highlightedQuickActionKey === "tutorial"
+            flashToken: root.highlightPulseToken
+            highlightHold: root.draggingKey === "tutorial"
+            onClicked: if (typeof tutorial !== "undefined" && tutorial) tutorial.start("overview")
+        }
+    }
+
     Connections {
         target: core
         function onActiveTransientUiChanged(who) {
@@ -2337,6 +2361,8 @@ Item {
         border.width: 0
         opacity: root.expanded ? 1 : 0
 
+        KTutorialAnchor { key: "hotActions.strip" }
+
         Behavior on width {
             NumberAnimation {
                 duration: root._bgAdjustMs
@@ -2433,6 +2459,7 @@ Item {
                                : key === "inputLock"    ? root._showInputLock
                                : key === "secondWindow" ? root._showSecondWindow
                                : key === "powerOff"     ? root._showPowerOff
+                               : key === "tutorial"     ? root.showTutorial
                                : false
                         active: visible
                         sourceComponent: key === "connections" ? qaConnectionsComp
@@ -2449,6 +2476,7 @@ Item {
                                        : key === "inputLock"    ? qaInputLockComp
                                        : key === "secondWindow" ? qaSecondWindowComp
                                        : key === "powerOff"     ? qaPowerOffComp
+                                       : key === "tutorial"     ? qaTutorialComp
                                        : null
                     }
                 }

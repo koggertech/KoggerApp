@@ -35,6 +35,7 @@ Item {
     property real _waitStartMs: 0
     property bool _missingCenter: false
     property bool _tapped: false
+    property bool _pointTap: false
     property bool _shownOnce: false
     property bool _morphPending: false
     property int _scrolledSerial: -1
@@ -161,6 +162,7 @@ Item {
         root._morphPending = true
         root._missingCenter = false
         root._tapped = false
+        root._pointTap = false
         root._shownOnce = false
         root._waiting = false
         bubble.confirming = false
@@ -207,7 +209,8 @@ Item {
             const lo = p.originY || 0
             const hi = lo + Math.max(0, p.contentHeight - p.height)
             let y = p.contentY
-            if (r.y < y + margin)
+            const tooTall = r.height > p.height - 2 * margin
+            if (r.y < y + margin || tooTall)
                 y = r.y - margin
             else if (r.y + r.height > y + p.height - margin)
                 y = r.y + r.height - p.height + margin
@@ -353,13 +356,47 @@ Item {
             root._advance()
     }
 
-    function _insideHole(x, y) {
-        for (let i = 0; i < root._holes.length; ++i) {
-            const h = root._holes[i]
-            if (x >= h.x && x <= h.x + h.width && y >= h.y && y <= h.y + h.height)
+    function _insideAny(rects, x, y) {
+        for (let i = 0; i < rects.length; ++i) {
+            const r = rects[i]
+            if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
                 return true
         }
         return false
+    }
+
+    function _insideHole(x, y) {
+        return root._insideAny(root._holes, x, y)
+    }
+
+    function _insideTarget(x, y) {
+        return root._insideAny(root._rects, x, y)
+    }
+
+    function _targetPressed() {
+        root._pointTap = true
+    }
+
+    function _targetMoved(distance) {
+        if (distance > Qt.styleHints.startDragDistance)
+            root._pointTap = false
+    }
+
+    function _targetCanceled() {
+        root._pointTap = false
+    }
+
+    function _targetReleased() {
+        const serial = root._serial
+        Qt.callLater(function () {
+            const tap = root._pointTap
+            root._pointTap = false
+            if (!tap || !root.active || root.controller.stepSerial !== serial || bubble.confirming)
+                return
+            root._tapped = true
+            if (root._conditionMet())
+                root._advance()
+        })
     }
 
     function handleEscape() {
@@ -475,7 +512,7 @@ Item {
         acceptedButtons: Qt.AllButtons
         containmentMask: QtObject {
             function contains(point: point): bool {
-                return !(root._passThrough && root._insideHole(point.x, point.y))
+                return !(root._passThrough && !bubble.confirming && root._insideTarget(point.x, point.y))
             }
         }
         onClicked: function (mouse) { root._blockerClicked(mouse.x, mouse.y) }
@@ -493,18 +530,21 @@ Item {
     }
 
     Repeater {
-        model: (root.showing && root._passThrough && root.advanceMode === "target" && !bubble.confirming) ? root._holes.length : 0
+        model: (root.showing && root._passThrough && root.advanceMode === "target" && !bubble.confirming) ? root._rects.length : 0
 
         Item {
             required property int index
-            readonly property var hole: root._holes[index] || ({ x: 0, y: 0, width: 0, height: 0 })
-            x: hole.x
-            y: hole.y
-            width: hole.width
-            height: hole.height
+            readonly property var area: root._rects[index] || ({ x: 0, y: 0, width: 0, height: 0 })
+            x: area.x
+            y: area.y
+            width: area.width
+            height: area.height
 
-            TapHandler {
-                onTapped: root._markTapped()
+            PointHandler {
+                acceptedButtons: Qt.LeftButton
+                onActiveChanged: active ? root._targetPressed() : root._targetReleased()
+                onTranslationChanged: if (active) root._targetMoved(translation.length())
+                onCanceled: root._targetCanceled()
             }
         }
     }

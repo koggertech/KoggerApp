@@ -1,6 +1,5 @@
 {
   "id": "missions",
-  "version": 1,
   "title": "Mission planner",
   "defaults": {
     "enter": [ { "on": "core", "call": "setMissionEditorActive", "args": [true] } ],
@@ -56,7 +55,6 @@
     },
     {
       "id": "tools",
-      "checkpoint": true,
       "anchor": "missions.tools",
       "spotlight": { "padding": 0 },
       "bubble": { "placement": "right" },
@@ -113,7 +111,6 @@
     },
     {
       "id": "map",
-      "checkpoint": true,
       "anchor": "missions.map",
       "spotlight": { "padding": 0 },
       "arrow": { "enabled": false },
@@ -129,7 +126,6 @@
     },
     {
       "id": "panel",
-      "checkpoint": true,
       "anchor": "missions.panel",
       "spotlight": { "padding": 0 },
       "bubble": { "placement": "left" },

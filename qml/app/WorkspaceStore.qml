@@ -118,6 +118,7 @@ property bool quickActionConsoleEnabled: true
 property bool quickActionSecondWindowEnabled: true
 property bool quickActionPowerOffEnabled: false
 property bool quickActionInputLockEnabled: true
+property bool quickActionTutorialEnabled: true
 
 property bool inputLocked: false
 
@@ -137,6 +138,7 @@ readonly property var quickActionKeys: {
         base.push("secondWindow")   // desktop-only; mobile drops it on normalize
     if (Qt.platform.os === "linux" || (typeof manualTesting !== "undefined" && manualTesting === true))
         base.push("powerOff")       // Ubuntu build (or any platform under MANUAL_TESTING)
+    base.push("tutorial")
     return base
 }
 
@@ -155,6 +157,7 @@ property var quickActionOrderModel: ListModel {
     ListElement { key: "inputLock" }
     ListElement { key: "secondWindow" }
     ListElement { key: "powerOff" }
+    ListElement { key: "tutorial" }
 }
 
 function normalizeQuickActionOrder(list) {
@@ -374,6 +377,12 @@ property bool globalPopupFullscreen: false
 property var layouts: []
 readonly property bool hasLayouts: layouts.length > 0
 property int activeLayoutIndex: 0
+property bool tutorialLayoutActive: false
+property int _tutorialReturnLayoutIndex: -1
+property int _tutorialReturnMaximizedPos: -1
+property int _tutorialReturnActivePos: -1
+property var _tutorialReturnPopupStates: []
+property var _tutorialReturnGroups: ({})
 property var settingsGroupExpandedMap: ({})
 property var fullscreenPopupSourceByHost: ({})
 property var fullscreenPopupStateByHost: ({})
@@ -1945,6 +1954,7 @@ property Settings layoutStore: Settings {
     property bool quickActionSecondWindowEnabledStored: true
     property bool quickActionPowerOffEnabledStored: false
     property bool quickActionInputLockEnabledStored: true
+    property bool quickActionTutorialEnabledStored: true
     property bool secondaryWindowOpenStored: false
     property string secondaryWindowModeStored: ""
     property string liveEchogramStatesJson: "{}"
@@ -2556,6 +2566,11 @@ function toggleConnectionsSettings() {
 function requestHotkeysReveal(key) {
     hotkeysRevealKey = typeof key === "string" ? key : ""
     hotkeysRevealNonce += 1
+}
+
+signal hotActionsExpandRequested(bool expanded)
+function setHotActionsExpanded(expanded) {
+    hotActionsExpandRequested(expanded === true)
 }
 
 function syncModePickerLeafId() {
@@ -4209,7 +4224,7 @@ function saveLayoutState() {
     layoutStore.nextLeafSerialStored = Math.max(nextLeafSerial, maxLeafIdInTree(layoutTree))
     layoutStore.nextSplitSerialStored = Math.max(nextSplitSerial, maxSplitIdInTree(layoutTree))
     layoutStore.activeLeafIdStored = activeLeafId
-    layoutStore.activeLayoutIndexStored = activeLayoutIndex
+    layoutStore.activeLayoutIndexStored = tutorialLayoutActive ? _tutorialReturnLayoutIndex : activeLayoutIndex
     layoutStore.settingsPushContentStored = settingsPushContent
     layoutStore.settingsSideStored = settingsSide
     layoutStore.rotateLayoutEnabledStored = rotateLayoutEnabled
@@ -4227,6 +4242,7 @@ function saveLayoutState() {
     layoutStore.quickActionSecondWindowEnabledStored = quickActionSecondWindowEnabled
     layoutStore.quickActionPowerOffEnabledStored = quickActionPowerOffEnabled
     layoutStore.quickActionInputLockEnabledStored = quickActionInputLockEnabled
+    layoutStore.quickActionTutorialEnabledStored = quickActionTutorialEnabled
     layoutStore.quickActionOrderStored = quickActionOrderCsv()
     layoutStore.selectedConnectionFilePathStored = selectedConnectionFilePath
     layoutStore.secondaryWindowOpenStored = secondaryWindowOpen
@@ -4251,6 +4267,7 @@ function restoreLayoutState() {
     quickActionSecondWindowEnabled = layoutStore.quickActionSecondWindowEnabledStored
     quickActionPowerOffEnabled = layoutStore.quickActionPowerOffEnabledStored
     quickActionInputLockEnabled = layoutStore.quickActionInputLockEnabledStored
+    quickActionTutorialEnabled = layoutStore.quickActionTutorialEnabledStored
     applyQuickActionOrder((layoutStore.quickActionOrderStored || "").split(","))
     selectedConnectionFilePath = layoutStore.selectedConnectionFilePathStored
     var storedSecondaryMode = layoutStore.secondaryWindowModeStored
@@ -4371,14 +4388,17 @@ function popupSourceMapFromFavoriteEntry(entry, targetTree) {
 function applyLayout(favoriteIndex) {
     if (favoriteIndex < 0 || favoriteIndex >= layouts.length)
         return
+    _applyLayoutEntry(layouts[favoriteIndex], favoriteIndex)
+}
 
-    var entry = layouts[favoriteIndex]
+function _applyLayoutEntry(entry, favoriteIndex) {
     var snapshot = favoriteLayoutSnapshotFromEntry(entry)
     if (!snapshot)
         return
 
     activeLayoutIndex = favoriteIndex
-    layoutStore.activeLayoutIndexStored = favoriteIndex
+    if (favoriteIndex >= 0)
+        layoutStore.activeLayoutIndexStored = favoriteIndex
 
     dragActive = false
     draggedLeafId = -1
@@ -4424,6 +4444,15 @@ function deleteLayoutAt(favoriteIndex) {
 
     layouts = nextFavorites
     saveFavoriteLayoutsState()
+
+    if (tutorialLayoutActive) {
+        if (favoriteIndex < _tutorialReturnLayoutIndex)
+            _tutorialReturnLayoutIndex -= 1
+        else if (favoriteIndex === _tutorialReturnLayoutIndex)
+            _tutorialReturnLayoutIndex = Math.min(favoriteIndex, layouts.length - 1)
+        layoutStore.activeLayoutIndexStored = _tutorialReturnLayoutIndex
+        return
+    }
 
     if (favoriteIndex === activeLayoutIndex) {
         applyLayout(Math.min(favoriteIndex, layouts.length - 1))
@@ -4485,8 +4514,8 @@ function _appendLayoutAndEdit(entry) {
 
 function openCreateLayoutSettings() { _openSettingsSubPage("createLayout") }
 
-function seedDefaultLayouts() {
-    var l1 = {
+function _standardLayoutEntry() {
+    return {
         layout: {
             type: "split", orientation: "vertical", ratio: 0.5,
             first:  { type: "leaf", mode: "3D", paneId: 1 },
@@ -4494,6 +4523,70 @@ function seedDefaultLayouts() {
         },
         popupLinks: [], echogramStates: {}, videoOptions: {}
     }
+}
+
+function _leafPosition(leafId) {
+    var ids = []
+    allLeafIds(layoutTree, ids)
+    return ids.indexOf(leafId)
+}
+
+function _leafAtPosition(pos) {
+    var ids = []
+    allLeafIds(layoutTree, ids)
+    return pos >= 0 && pos < ids.length ? ids[pos] : -1
+}
+
+function enterTutorialLayout() {
+    if (tutorialLayoutActive)
+        return
+    _tutorialReturnLayoutIndex = activeLayoutIndex
+    _tutorialReturnMaximizedPos = maximizedLeafId !== -1 ? _leafPosition(maximizedLeafId) : -1
+    _tutorialReturnActivePos = _leafPosition(activeLeafId)
+    var popupStates = []
+    for (var hostKey in fullscreenPopupStateByHost) {
+        if (!Object.prototype.hasOwnProperty.call(fullscreenPopupStateByHost, hostKey))
+            continue
+        var pos = _leafPosition(parseLeafId(hostKey))
+        if (pos !== -1)
+            popupStates.push({ pos: pos, state: fullscreenPopupStateByHost[hostKey] })
+    }
+    _tutorialReturnPopupStates = popupStates
+    _tutorialReturnGroups = Object.assign({}, settingsGroupExpandedMap)
+    tutorialLayoutActive = true
+    _applyLayoutEntry(_standardLayoutEntry(), -1)
+}
+
+function leaveTutorialLayout() {
+    if (!tutorialLayoutActive)
+        return
+    tutorialLayoutActive = false
+    var idx = _tutorialReturnLayoutIndex
+    applyLayout(idx >= 0 && idx < layouts.length ? idx : 0)
+
+    var popupStates = Object.assign({}, fullscreenPopupStateByHost)
+    for (var i = 0; i < _tutorialReturnPopupStates.length; ++i) {
+        var hostLeaf = _leafAtPosition(_tutorialReturnPopupStates[i].pos)
+        if (hostLeaf !== -1)
+            popupStates[String(hostLeaf)] = _tutorialReturnPopupStates[i].state
+    }
+    fullscreenPopupStateByHost = popupStates
+    sanitizeFullscreenPopupConfig()
+    saveFullscreenPopupState()
+    _tutorialReturnPopupStates = []
+
+    settingsGroupExpandedMap = _tutorialReturnGroups
+    saveSettingsGroupsState()
+
+    var activeLeaf = _leafAtPosition(_tutorialReturnActivePos)
+    if (activeLeaf !== -1)
+        activeLeafId = activeLeaf
+    maximizedLeafId = _leafAtPosition(_tutorialReturnMaximizedPos)
+}
+
+function seedDefaultLayouts() {
+    tutorialLayoutActive = false
+    var l1 = _standardLayoutEntry()
     var l2 = {
         layout: {
             type: "split", orientation: "horizontal", ratio: 0.5,
@@ -5752,6 +5845,7 @@ function loadPersistedUiState() {
 }
 
 function reapplyImportedUiState() {
+    tutorialLayoutActive = false
     if (!loadPersistedUiState())
         seedDefaultLayouts()
     sanitizeFullscreenPopupConfig()

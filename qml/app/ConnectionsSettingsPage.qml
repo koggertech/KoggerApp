@@ -86,6 +86,8 @@ Column {
                     NumberAnimation { target: discoverBtn; property: "pulse"; to: 0; duration: 650; easing.type: Easing.InOutSine }
                     onRunningChanged: if (!running) discoverBtn.pulse = 0
                 }
+
+                KTutorialAnchor { key: "settings.discover" }
             },
             KCircleIconButton {
                 readonly property bool _rec: typeof core !== "undefined" && core && (core.loggingKlf || core.loggingCsv)
@@ -101,6 +103,8 @@ Column {
                 fillColor:      _rec ? "#7F1D1D" : AppPalette.chipRaised
                 fillHoverColor: _rec ? "#991B1B" : AppPalette.chipRaisedHover
                 onClicked: if (root.store) root.store.setRecording(!root.store.isRecording)
+
+                KTutorialAnchor { key: "settings.record" }
             },
             KCircleIconButton {
                 id: reopenBtn

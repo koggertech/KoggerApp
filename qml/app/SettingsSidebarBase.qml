@@ -110,6 +110,9 @@ Item {
     property bool showBack: false
     signal backRequested()
 
+    property bool showHelp: false
+    signal helpRequested()
+
     property Component subPage: null
     property bool subPageOpen: false
 
@@ -541,6 +544,27 @@ Item {
                             indicatorColor: scrollTopButton.hovered ? Qt.lighter(AppPalette.text, 1.08)
                                                                     : AppPalette.text
                         }
+                    }
+
+                    KButton {
+                        visible: panelRoot.showHelp
+                        text: "?"
+                        width: Tokens.controlHLg
+                        height: Tokens.controlHLg
+                        fontPixelSize: Tokens.fontXl
+                        normalBg: AppPalette.controlRaised
+                        hoverBg:  Qt.lighter(AppPalette.controlRaised, 1.2)
+                        toolTipText: qsTr("Tutorial")
+                        Layout.preferredWidth: width
+                        Layout.preferredHeight: height
+                        Layout.minimumWidth: width
+                        Layout.minimumHeight: height
+                        Layout.maximumWidth: width
+                        Layout.maximumHeight: height
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: panelRoot.helpRequested()
+
+                        KTutorialAnchor { key: "settings.help" }
                     }
 
                     KButton {

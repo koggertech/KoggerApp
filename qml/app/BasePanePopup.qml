@@ -7,6 +7,7 @@ Item {
     id: root
 
     property bool popupVisible: true
+    property bool suppressed: false
     property string title: ""
     property real expandedWidth: 640
     property real expandedHeight: 480
@@ -113,7 +114,7 @@ Item {
     default property alias popupContent: contentHost.data
     property alias headerContent: headerSlot.data
 
-    visible: popupVisible
+    visible: popupVisible && !suppressed
 
     function clampX(value) {
         var spacing = Math.max(0, popupMargin)

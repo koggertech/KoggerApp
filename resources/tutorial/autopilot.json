@@ -1,6 +1,5 @@
 {
   "id": "autopilot",
-  "version": 1,
   "title": "Autopilot card",
   "defaults": {
     "enter": [ { "set": "autopilotPopupOpen", "value": true } ],
@@ -47,7 +46,6 @@
     },
     {
       "id": "arm",
-      "checkpoint": true,
       "anchor": "autopilot.arm",
       "spotlight": { "shape": "circle" },
       "title": "Arm",
@@ -90,7 +88,6 @@
     },
     {
       "id": "helm",
-      "checkpoint": true,
       "anchor": "autopilot.helm",
       "title": "Gamepad",
       "text": "Take or release control from a gamepad. The A button takes control by itself once a gamepad and the boat are connected."
@@ -103,7 +100,6 @@
     },
     {
       "id": "boat",
-      "checkpoint": true,
       "anchor": "autopilot.boat",
       "spotlight": { "padding": 2 },
       "title": "Boat",

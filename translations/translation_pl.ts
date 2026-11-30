@@ -7049,6 +7049,11 @@ udp://@:1234
         <source>Panel %1</source>
         <translation>Panel %1</translation>
     </message>
+    <message>
+        <location filename="../qml/app/HotActionsPanel.qml" line="2156"/>
+        <source>Tutorial</source>
+        <translation>Samouczek</translation>
+    </message>
 </context>
 <context>
     <name>HotkeysDialog</name>
@@ -13252,6 +13257,11 @@ udp://@:1234
         <source>Widget panels</source>
         <translation>Panele widżetów</translation>
     </message>
+    <message>
+        <location filename="../qml/app/QuickActionSettingsTab.qml" line="32"/>
+        <source>Tutorial</source>
+        <translation>Samouczek</translation>
+    </message>
 </context>
 <context>
     <name>RecorderBox</name>
@@ -13914,6 +13924,11 @@ udp://@:1234
         <source>Close</source>
         <translation>Zamknij</translation>
     </message>
+    <message>
+        <location filename="../qml/app/SettingsSidebarBase.qml" line="557"/>
+        <source>Tutorial</source>
+        <translation>Samouczek</translation>
+    </message>
 </context>
 <context>
     <name>SonarBox</name>
@@ -14456,6 +14471,34 @@ udp://@:1234
     </message>
 </context>
 <context>
+    <name>TutorialOfferOverlay</name>
+    <message>
+        <location filename="../qml/app/TutorialOfferOverlay.qml" line="65"/>
+        <source>Take a quick tour?</source>
+        <translation>Przejść samouczek?</translation>
+    </message>
+    <message>
+        <location filename="../qml/app/TutorialOfferOverlay.qml" line="75"/>
+        <source>A couple of minutes on the main screen: the echogram, the 3D map, connecting a device and opening a file.</source>
+        <translation>Kilka minut o głównym ekranie: echogram, mapa 3D, podłączanie urządzenia i otwieranie pliku.</translation>
+    </message>
+    <message>
+        <location filename="../qml/app/TutorialOfferOverlay.qml" line="91"/>
+        <source>Not now</source>
+        <translation>Nie teraz</translation>
+    </message>
+    <message>
+        <location filename="../qml/app/TutorialOfferOverlay.qml" line="97"/>
+        <source>Start</source>
+        <translation>Rozpocznij</translation>
+    </message>
+    <message>
+        <location filename="../qml/app/TutorialOfferOverlay.qml" line="106"/>
+        <source>You can start it any time from the quick actions or with the &quot;?&quot; button in the settings.</source>
+        <translation>Możesz go uruchomić w dowolnej chwili z szybkich akcji lub przyciskiem „?” w ustawieniach.</translation>
+    </message>
+</context>
+<context>
     <name>TutorialOverlay</name>
     <message>
         <location filename="../qml/app/TutorialOverlay.qml" line="424"/>
@@ -14495,18 +14538,8 @@ udp://@:1234
 </context>
 <context>
     <name>TutorialsSettingsPage</name>
-    <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="36"/>
-        <source>Completed</source>
-        <translation>Ukończono</translation>
-    </message>
-    <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="38"/>
-        <source>Stopped at step %1 of %2</source>
-        <translation>Zatrzymano na kroku %1 z %2</translation>
-    </message>
     <message numerus="yes">
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="39"/>
+        <location filename="../qml/app/TutorialsSettingsPage.qml" line="38"/>
         <source>%n step(s)</source>
         <translation>
             <numerusform>%n krok</numerusform>
@@ -14515,39 +14548,19 @@ udp://@:1234
         </translation>
     </message>
     <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="43"/>
+        <location filename="../qml/app/TutorialsSettingsPage.qml" line="26"/>
         <source>Tutorials</source>
         <translation>Samouczki</translation>
     </message>
     <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="44"/>
+        <location filename="../qml/app/TutorialsSettingsPage.qml" line="27"/>
         <source>No tutorials available yet</source>
         <translation>Brak dostępnych samouczków</translation>
     </message>
     <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="65"/>
-        <source>Reset</source>
-        <translation>Resetuj</translation>
-    </message>
-    <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="73"/>
-        <source>Restart</source>
-        <translation>Od nowa</translation>
-    </message>
-    <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="80"/>
-        <source>Continue</source>
-        <translation>Kontynuuj</translation>
-    </message>
-    <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="80"/>
+        <location filename="../qml/app/TutorialsSettingsPage.qml" line="43"/>
         <source>Start</source>
         <translation>Rozpocznij</translation>
-    </message>
-    <message>
-        <location filename="../qml/app/TutorialsSettingsPage.qml" line="99"/>
-        <source>Reset all tutorial progress</source>
-        <translation>Zresetuj cały postęp samouczków</translation>
     </message>
 </context>
 <context>
@@ -17116,6 +17129,164 @@ udp://@:1234
     </message>
     <message>
         <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="88"/>
+        <source>Finish</source>
+        <translation>Gotowe</translation>
+    </message>
+</context>
+<context>
+    <name>tutorial_overview</name>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="89"/>
+        <source>Getting started</source>
+        <translation>Pierwsze kroki</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="90"/>
+        <source>KoggerApp visualizes sonar data: in 2D as an echogram, and in 3D it builds bathymetry with a mosaic on the map. Let&apos;s walk through the screen, it takes a couple of minutes.</source>
+        <translation>KoggerApp wizualizuje dane z sonaru: w 2D jako echogram, a w 3D buduje batymetrię z mozaiką na mapie. Przejdźmy przez ekran, zajmie to kilka minut.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="91"/>
+        <source>Echogram</source>
+        <translation>Echogram</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="92"/>
+        <source>Each column is one ping: depth goes down, colour shows how strong the echo is. The bottom, fish and vegetation show up here.</source>
+        <translation>Każda kolumna to jeden impuls: głębokość rośnie w dół, kolor pokazuje siłę echa. Widać tu dno, ryby i roślinność.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="93"/>
+        <source>Palette and levels</source>
+        <translation>Paleta i poziomy</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="94"/>
+        <source>The palette changes the colours, the level slider sets how weak echoes show, and the gear opens the echogram settings.</source>
+        <translation>Paleta zmienia kolory, suwak poziomów ustala widoczność słabych ech, a koło zębate otwiera ustawienia echogramu.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="95"/>
+        <source>3D map</source>
+        <translation>Mapa 3D</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="96"/>
+        <source>The track and the bottom built from the soundings. Drag to move the camera, use the wheel or a pinch to zoom.</source>
+        <translation>Ślad i dno zbudowane z pomiarów. Przeciągnij, aby przesunąć kamerę; kółko myszy lub szczypnięcie zmienia skalę.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="97"/>
+        <source>3D tools</source>
+        <translation>Narzędzia 3D</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="98"/>
+        <source>Vertical scale, zoom, following the boat, the ruler and the 3D settings.</source>
+        <translation>Skala pionowa, przybliżenie, śledzenie łodzi, linijka i ustawienia 3D.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="99"/>
+        <source>Layers</source>
+        <translation>Warstwy</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="100"/>
+        <source>The first button brings the camera back. The others show and hide layers: the boat track, the bottom and more.</source>
+        <translation>Pierwszy przycisk przywraca kamerę. Pozostałe pokazują i ukrywają warstwy: ślad łodzi, dno i inne.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="101"/>
+        <source>Quick actions</source>
+        <translation>Szybkie akcje</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="102"/>
+        <source>Frequent actions in one row: recording, layouts, console, contacts and more. The arrow folds the row; choose its buttons in the settings.</source>
+        <translation>Częste akcje w jednym rzędzie: nagrywanie, układy, konsola, kontakty i inne. Strzałka zwija rząd, a jego przyciski wybierzesz w ustawieniach.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="103"/>
+        <source>Settings</source>
+        <translation>Ustawienia</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="104"/>
+        <source>The logo opens the settings. Tap it.</source>
+        <translation>Logo otwiera ustawienia. Dotknij go.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="105"/>
+        <source>Connect a device</source>
+        <translation>Podłącz urządzenie</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="106"/>
+        <source>A device on a USB cable appears in this list by itself: tap Open. A network device can also be added by hand with UDP or TCP.</source>
+        <translation>Urządzenie na kablu USB pojawia się na tej liście samo: dotknij „Otwórz”. Urządzenie sieciowe można też dodać ręcznie przez UDP lub TCP.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="107"/>
+        <source>Find devices</source>
+        <translation>Szukaj urządzeń</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="108"/>
+        <source>The radar searches the local network for KOGGER devices and adds the ones it finds to the list. Then tap Open next to the device.</source>
+        <translation>Radar wyszukuje urządzenia KOGGER w sieci lokalnej i dodaje znalezione do listy. Następnie dotknij „Otwórz” obok urządzenia.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="109"/>
+        <source>Recording</source>
+        <translation>Nagrywanie</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="110"/>
+        <source>REC writes everything the device sends to a file that you can open later.</source>
+        <translation>REC zapisuje wszystko, co wysyła urządzenie, do pliku, który można później otworzyć.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="111"/>
+        <source>Open a file</source>
+        <translation>Otwórz plik</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="112"/>
+        <source>Open a recorded .klf, .xtf or .ubx file here, or just drag it onto the window. Recent files are listed below.</source>
+        <translation>Tutaj otworzysz nagrany plik .klf, .xtf lub .ubx albo po prostu przeciągniesz go do okna. Ostatnie pliki są na liście poniżej.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="113"/>
+        <source>Workspace</source>
+        <translation>Obszar roboczy</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="114"/>
+        <source>Pane layouts: pick a saved one or create your own from 2D, 3D and video panes. Turn on Edit to add, move or switch panes.</source>
+        <translation>Układy paneli: wybierz zapisany albo utwórz własny z paneli 2D, 3D i wideo. Włącz „Edytuj”, aby dodawać, przenosić i zmieniać panele.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="115"/>
+        <source>Interface</source>
+        <translation>Interfejs</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="116"/>
+        <source>Language, theme, toolset and interface scale. Further down, Controls lists every mouse and touch gesture for the echogram and the 3D map.</source>
+        <translation>Język, motyw, zestaw narzędzi i skala interfejsu. Niżej „Sterowanie” zawiera wszystkie gesty myszy i dotyku dla echogramu i mapy 3D.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="117"/>
+        <source>That&apos;s all</source>
+        <translation>To wszystko</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="118"/>
+        <source>Start this tour again with this button or from the quick actions. More tours are in Interface → Tutorials.</source>
+        <translation>Ten samouczek uruchomisz ponownie tym przyciskiem lub z szybkich akcji. Więcej samouczków: Interfejs → Samouczki.</translation>
+    </message>
+    <message>
+        <location filename="../src/tutorial/generated/tutorial_strings.cpp" line="119"/>
         <source>Finish</source>
         <translation>Gotowe</translation>
     </message>

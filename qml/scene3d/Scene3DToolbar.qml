@@ -84,6 +84,8 @@ Item  {
         }
     }
 
+    KTutorialAnchor { key: "scene3d.layers"; target: rowButtons }
+
     RowLayout {
         id: rowButtons
         spacing: Math.round(6 * AppPalette.scale)

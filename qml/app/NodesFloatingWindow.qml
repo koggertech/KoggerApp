@@ -6,6 +6,7 @@ Item {
     id: root
 
     property bool open: false
+    property bool suppressed: false
     property string title: ""
     property string subtitle: ""
     property string settingsCategory: "main/nodesWindow"
@@ -41,7 +42,7 @@ Item {
     signal closeRequested()
     signal interacted()
 
-    visible: open
+    visible: open && !suppressed
 
     Settings {
         id: geo

@@ -88,6 +88,7 @@ qt_add_qml_module(kogger_app
         SplashOverlay.qml
         SurfaceExportSettingsTab.qml
         TgcSettingsTab.qml
+        TutorialOfferOverlay.qml
         TutorialOverlay.qml
         TutorialsSettingsPage.qml
         UiSavingSettingsTab.qml

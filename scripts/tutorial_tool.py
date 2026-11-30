@@ -31,7 +31,7 @@ ADVANCE = ["target", "anywhere", "condition", "button", "timer"]
 ON_MISSING = ["center", "skip", "abort"]
 
 SCENARIO_FIELDS = {
-    "id": ("str",), "version": ("num", 1), "devOnly": ("bool",), "title": ("str",),
+    "id": ("str",), "devOnly": ("bool",), "title": ("str",),
     "defaults": ("obj",), "steps": ("arr",),
 }
 COMMON_FIELDS = {
@@ -41,7 +41,7 @@ COMMON_FIELDS = {
     "dim": ("obj",), "spotlight": ("obj",), "arrow": ("obj",), "bubble": ("obj",), "buttons": ("obj",),
 }
 STEP_FIELDS = dict(COMMON_FIELDS, **{
-    "id": ("str",), "checkpoint": ("bool",), "anchor": ("str",), "title": ("str",), "text": ("str",),
+    "id": ("str",), "anchor": ("str",), "title": ("str",), "text": ("str",),
     "comment": ("str",), "until": ("obj",), "next": ("str",),
 })
 BLOCK_FIELDS = {
@@ -154,7 +154,7 @@ def validate_scenario(path, data, errors):
         return
     local = []
     validate_fields(data, SCENARIO_FIELDS, "scenario", local)
-    for key in ("id", "version", "title", "steps"):
+    for key in ("id", "title", "steps"):
         if key not in data:
             local.append(f"scenario: missing '{key}'")
     if local:
@@ -162,8 +162,6 @@ def validate_scenario(path, data, errors):
         return
     if data["id"] != path.stem:
         local.append(f"scenario: id '{data['id']}' must match file name '{path.stem}'")
-    if data["version"] != int(data["version"]):
-        local.append("scenario.version: must be an integer")
     defaults = data.get("defaults", {})
     validate_step_like(defaults, COMMON_FIELDS, "defaults", local)
     steps = data["steps"]

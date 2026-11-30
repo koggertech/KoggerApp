@@ -11,7 +11,6 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSet>
-#include <QSettings>
 #include <QtDebug>
 
 #include <cmath>
@@ -32,7 +31,6 @@ struct FieldSpec {
 
 const FieldSpec kScenarioFields[] = {
     {"id", Kind::String},
-    {"version", Kind::Number, nullptr, 1.0},
     {"devOnly", Kind::Bool},
     {"title", Kind::String},
     {"defaults", Kind::Object},
@@ -56,7 +54,6 @@ const FieldSpec kDefaultsFields[] = {
 
 const FieldSpec kStepFields[] = {
     {"id", Kind::String},
-    {"checkpoint", Kind::Bool},
     {"anchor", Kind::String},
     {"title", Kind::String},
     {"text", Kind::String},
@@ -272,7 +269,6 @@ QJsonObject builtinStep()
         {QStringLiteral("anchor"), QString()},
         {QStringLiteral("title"), QString()},
         {QStringLiteral("text"), QString()},
-        {QStringLiteral("checkpoint"), false},
         {QStringLiteral("enter"), QJsonArray()},
         {QStringLiteral("exit"), QJsonArray()},
         {QStringLiteral("next"), QString()},
@@ -351,11 +347,6 @@ QJsonObject mergedStep(const QJsonObject& defaults, const QJsonObject& raw)
     return merged;
 }
 
-QString settingsGroup(const QString& id)
-{
-    return QStringLiteral("main/tutorial/") + id;
-}
-
 }
 
 Tutorial::Tutorial(QObject* parent)
@@ -387,7 +378,6 @@ void Tutorial::loadFromDirectory(const QString& directory)
             continue;
         }
         ids.insert(scenario.id);
-        progress_.insert(scenario.id, readStoredProgress(scenario));
         scenarios_.append(scenario);
     }
     emit scenariosChanged();
@@ -418,7 +408,7 @@ bool Tutorial::parseScenario(const QString& filePath, Scenario& out, QStringList
 
     const QJsonObject root = doc.object();
     validateFields(root, kScenarioFields, QStringLiteral("scenario"), errors);
-    for (const char* key : {"id", "version", "title", "steps"}) {
+    for (const char* key : {"id", "title", "steps"}) {
         if (!root.contains(QLatin1String(key)))
             errors << QStringLiteral("scenario: missing '%1'").arg(QLatin1String(key));
     }
@@ -430,10 +420,6 @@ bool Tutorial::parseScenario(const QString& filePath, Scenario& out, QStringList
     if (out.id != baseName)
         errors << QStringLiteral("scenario: id '%1' must match file name '%2'").arg(out.id, baseName);
 
-    const double version = root.value(QLatin1String("version")).toDouble();
-    if (version != std::floor(version))
-        errors << QStringLiteral("scenario.version: must be an integer");
-    out.version = static_cast<int>(version);
     out.devOnly = root.value(QLatin1String("devOnly")).toBool(false);
     out.title = root.value(QLatin1String("title")).toString();
     out.defaults = root.value(QLatin1String("defaults")).toObject();
@@ -494,15 +480,11 @@ QVariantList Tutorial::scenarios() const
     QVariantList list;
     list.reserve(scenarios_.size());
     for (const Scenario& s : scenarios_) {
-        const Progress progress = loadProgress(s);
         list.append(QVariantMap{
             {QStringLiteral("id"), s.id},
             {QStringLiteral("title"), translate(s, s.title)},
-            {QStringLiteral("version"), s.version},
             {QStringLiteral("devOnly"), s.devOnly},
             {QStringLiteral("stepCount"), s.steps.size()},
-            {QStringLiteral("completed"), progress.completed},
-            {QStringLiteral("resumeStep"), progress.checkpoint.isEmpty() ? -1 : s.stepIds.indexOf(progress.checkpoint)},
         });
     }
     return list;
@@ -523,26 +505,11 @@ bool Tutorial::start(const QString& id)
     const int index = indexOfScenario(id);
     if (index < 0 || active())
         return false;
-    return beginScenario(index, 0);
-}
-
-bool Tutorial::resume(const QString& id)
-{
-    const int index = indexOfScenario(id);
-    if (index < 0 || active())
-        return false;
-    const Scenario& s = scenarios_.at(index);
-    const int step = s.stepIds.indexOf(loadProgress(s).checkpoint);
-    return beginScenario(index, step < 0 ? 0 : step);
-}
-
-bool Tutorial::beginScenario(int scenarioIndex, int stepIndex)
-{
-    activeIndex_ = scenarioIndex;
+    activeIndex_ = index;
     stepIndex_ = -1;
     history_.clear();
     emit activeChanged();
-    enterStep(stepIndex, false);
+    enterStep(0, false);
     return true;
 }
 
@@ -606,13 +573,6 @@ void Tutorial::enterStep(int index, bool pushHistory)
     ++stepSerial_;
     resetTarget();
     rebuildStep();
-
-    const Scenario& s = scenarios_.at(activeIndex_);
-    if (index == 0 || step_.value(QStringLiteral("checkpoint")).toBool()) {
-        saveCheckpoint(s, s.stepIds.at(index));
-        emit scenariosChanged();
-    }
-
     setPhase(QStringLiteral("preparing"));
     emit stepChanged();
     emit stepSerialChanged();
@@ -654,8 +614,6 @@ void Tutorial::rebuildStep()
 void Tutorial::endScenario(bool completed)
 {
     const QString id = scenarioId();
-    if (completed)
-        saveCompleted(scenarios_.at(activeIndex_));
     activeIndex_ = -1;
     stepIndex_ = -1;
     ++stepSerial_;
@@ -666,7 +624,6 @@ void Tutorial::endScenario(bool completed)
     emit stepSerialChanged();
     emit stepChanged();
     emit activeChanged();
-    emit scenariosChanged();
     emit finished(id, completed);
 }
 
@@ -770,27 +727,6 @@ bool Tutorial::hasAnchor(const QString& key) const
     return false;
 }
 
-void Tutorial::resetProgress(const QString& id)
-{
-    QSettings settings;
-    if (id.isEmpty()) {
-        settings.remove(QStringLiteral("main/tutorial"));
-        progress_.clear();
-    } else {
-        settings.remove(settingsGroup(id));
-        progress_.remove(id);
-    }
-    emit scenariosChanged();
-}
-
-void Tutorial::reloadProgress()
-{
-    progress_.clear();
-    for (const Scenario& s : std::as_const(scenarios_))
-        progress_.insert(s.id, readStoredProgress(s));
-    emit scenariosChanged();
-}
-
 void Tutorial::retranslate()
 {
     if (active()) {
@@ -807,47 +743,4 @@ QString Tutorial::translate(const Scenario& scenario, const QString& source) con
     const QByteArray context = QByteArrayLiteral("tutorial_") + scenario.id.toUtf8();
     const QByteArray text = source.toUtf8();
     return QCoreApplication::translate(context.constData(), text.constData());
-}
-
-Tutorial::Progress Tutorial::loadProgress(const Scenario& scenario) const
-{
-    return progress_.value(scenario.id);
-}
-
-Tutorial::Progress Tutorial::readStoredProgress(const Scenario& scenario) const
-{
-    QSettings settings;
-    settings.beginGroup(settingsGroup(scenario.id));
-    Progress progress;
-    if (settings.value(QStringLiteral("version"), 0).toInt() != scenario.version)
-        return progress;
-    progress.completed = settings.value(QStringLiteral("completed"), false).toBool();
-    progress.checkpoint = settings.value(QStringLiteral("checkpoint")).toString();
-    return progress;
-}
-
-void Tutorial::saveCheckpoint(const Scenario& scenario, const QString& stepId)
-{
-    Progress& progress = progress_[scenario.id];
-    progress.checkpoint = stepId;
-    QSettings settings;
-    settings.beginGroup(settingsGroup(scenario.id));
-    if (settings.value(QStringLiteral("version"), 0).toInt() != scenario.version)
-        settings.remove(QString());
-    settings.setValue(QStringLiteral("version"), scenario.version);
-    settings.setValue(QStringLiteral("checkpoint"), stepId);
-    if (progress.completed)
-        settings.setValue(QStringLiteral("completed"), true);
-}
-
-void Tutorial::saveCompleted(const Scenario& scenario)
-{
-    Progress& progress = progress_[scenario.id];
-    progress.completed = true;
-    progress.checkpoint.clear();
-    QSettings settings;
-    settings.beginGroup(settingsGroup(scenario.id));
-    settings.setValue(QStringLiteral("version"), scenario.version);
-    settings.setValue(QStringLiteral("completed"), true);
-    settings.remove(QStringLiteral("checkpoint"));
 }

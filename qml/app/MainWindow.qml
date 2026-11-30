@@ -325,6 +325,12 @@ ApplicationWindow {
                 return false
             return tutorialOverlay.handleEscape()
         },
+        function() {
+            if (!tutorialOffer.active)
+                return false
+            tutorialOffer.dismiss()
+            return true
+        },
         function() {  // HotkeysDialog (and other registered modal dialogs) — always wins.
             if (workspaceStore.activeHotkeysDialog
                     && typeof workspaceStore.activeHotkeysDialog.close === "function") {
@@ -1042,6 +1048,7 @@ ApplicationWindow {
             powerOffEnabled: workspaceStore.quickActionPowerOffEnabled
             onPowerOffTriggered: powerOffOverlay.active = true
             inputLockEnabled: workspaceStore.quickActionInputLockEnabled
+            tutorialEnabled: workspaceStore.quickActionTutorialEnabled
             inputLocked: workspaceStore.inputLocked
             inputLockKeyHeld: mainLayer.inputLockKeyDown
             inputDeviceLabel: workspaceView.inputDeviceLabel
@@ -1165,6 +1172,13 @@ ApplicationWindow {
             function onWorkspaceSizeCommitRequested() {
                 workspaceResizeCommitTimer.restart()
             }
+
+            function onHotActionsExpandRequested(expanded) {
+                hotActions.layoutsMenuOpen = false
+                if (expanded && typeof core !== "undefined" && core)
+                    core.setActiveTransientUi(hotActions)
+                hotActions.expanded = expanded
+            }
         }
 
         Connections {
@@ -1230,6 +1244,10 @@ ApplicationWindow {
             leftInnerGapExtra: workspaceStore.effectivePushContent ? 0 : Tokens.paneGapPx
             store: workspaceStore
             onCloseRequested: workspaceStore.settingsPanelOpen = false
+
+            showHelp: !workspaceStore.anySettingsSubPageActive
+                      && !(typeof core !== "undefined" && core && core.missionEditorActive)
+            onHelpRequested: if (typeof tutorial !== "undefined" && tutorial) tutorial.start("overview")
 
             showBack: workspaceStore.anySettingsSubPageActive
             onBackRequested: {
@@ -1309,6 +1327,7 @@ ApplicationWindow {
             active: workspaceStore.globalPopupEnabled
             sourceComponent: GlobalPanePopup {
                 anchors.fill: parent
+                suppressed: workspaceStore.tutorialLayoutActive
                 store: workspaceStore
                 workspaceRoot: workspaceView
                 popupId: "global"
@@ -1334,6 +1353,7 @@ ApplicationWindow {
         BottomTrackEditPopup {
             id: btEditPopup
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.bottomTrackEditPopup   // поверх глобал/фуллскрин попапов
             store: workspaceStore
             popupId: "btEdit"
@@ -1345,6 +1365,7 @@ ApplicationWindow {
         ProfilesPopup {
             id: profilesPopup
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.profilesPopup
             store: workspaceStore
             popupId: "profiles"
@@ -1356,6 +1377,7 @@ ApplicationWindow {
         AutopilotPopup {
             id: autopilotPopup
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.autopilotPopup
             store: workspaceStore
             popupId: "autopilot"
@@ -1405,6 +1427,7 @@ ApplicationWindow {
                     DataWidgetPopup {
                         readonly property var _wdef: widgetSlot._wdef
                         anchors.fill: parent
+                        suppressed: workspaceStore.tutorialLayoutActive
                         store: workspaceStore
                         def: _wdef
                         popupVisible: !!_wdef && !_beingEdited && workspaceStore.widgetShown(_wdef.id)
@@ -1420,6 +1443,7 @@ ApplicationWindow {
         StandPanelPopup {
             id: standPanel
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.widgetPopup + workspaceStore.widgetStackRank(workspaceStore.standPanelId)
             store: workspaceStore
             def: workspaceStore.standPanelDef
@@ -1433,6 +1457,7 @@ ApplicationWindow {
         UsblNodesPopup {
             id: usblNodesPanel
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.widgetPopup + workspaceStore.widgetStackRank(workspaceStore.usblPanelId)
             store: workspaceStore
             engine: root.activeUsblEngine
@@ -1450,6 +1475,7 @@ ApplicationWindow {
         NodesFloatingWindow {
             id: nodesWindow
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: maximized ? ZOrder.nodesConfiguratorMaximized : ZOrder.nodesConfigurator
             maxInsetTop: hotActions.visible ? hotActions.y + hotActions.barHeight + Tokens.spaceSm : 0
             maxInsetLeft: settingsSidebar.shownSide === "left" && root._workspaceShouldShift ? workspaceStore.settingsPanelSizePx : 0
@@ -1487,6 +1513,7 @@ ApplicationWindow {
         ServoPanelPopup {
             id: servoPanel
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.widgetPopup + workspaceStore.widgetStackRank(workspaceStore.servoPanelId)
             store: workspaceStore
             def: workspaceStore.servoPanelDef
@@ -1764,6 +1791,7 @@ ApplicationWindow {
             id: tutorialOverlay
             store: workspaceStore
             onCloseTransientUiRequested: root.closeAllTransientUi()
+            onActiveChanged: if (!active) workspaceStore.leaveTutorialLayout()
         }
 
         FileOpeningOverlay { }
@@ -1812,6 +1840,7 @@ ApplicationWindow {
             function finish() {
                 welcomeSettings.welcomeShown = true
                 welcomeOverlay.visible = false
+                tutorialOffer.open()
             }
 
             MouseArea {
@@ -1913,6 +1942,10 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+
+        TutorialOfferOverlay {
+            id: tutorialOffer
         }
     }
 }

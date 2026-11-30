@@ -29,6 +29,7 @@ Column {
              : key === "inputLock"   ? qsTr("Lock input")
              : key === "secondWindow" ? qsTr("Second window")
              : key === "powerOff"    ? qsTr("Power off")
+             : key === "tutorial"    ? qsTr("Tutorial")
              : key
     }
     function _checked(key) {
@@ -47,6 +48,7 @@ Column {
              : key === "inputLock"   ? store.quickActionInputLockEnabled
              : key === "secondWindow" ? store.quickActionSecondWindowEnabled
              : key === "powerOff"    ? store.quickActionPowerOffEnabled
+             : key === "tutorial"    ? store.quickActionTutorialEnabled
              : false
     }
     function _toggle(key, v) {
@@ -94,6 +96,9 @@ Column {
         } else if (key === "powerOff") {
             store.quickActionPowerOffEnabled = v
             store.requestHotkeysReveal("powerOff")
+        } else if (key === "tutorial") {
+            store.quickActionTutorialEnabled = v
+            store.requestHotkeysReveal("tutorial")
         }
     }
 
