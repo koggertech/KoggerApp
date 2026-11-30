@@ -565,10 +565,15 @@ void DataProcessor::applyUpdateMosaic(bool state)
 
 void DataProcessor::setIsOpeningFile(bool state)
 {
+    const bool openingFinished = isOpeningFile_ && !state;
     isOpeningFile_ = state;
     updateDatasetSpatialIndexingState();
 
     updateDataProcType();
+
+    if (openingFinished) {
+        tryScheduleAutoBottomTrack(chartsCounter_);
+    }
 }
 
 void DataProcessor::onCameraMoved()
@@ -698,8 +703,9 @@ void DataProcessor::tryScheduleAutoBottomTrack(uint64_t indx)
         return;
     }
 
+    const bool fileLoaded = datasetState_ == static_cast<int>(Dataset::DatasetState::kFile);
     const int availableEpochs = datasetSize;
-    const int availableCharts = static_cast<int>(chartsCounter_) + 1;
+    const int availableCharts = fileLoaded ? datasetSize : static_cast<int>(chartsCounter_) + 1;
     const int currTo = std::min(availableEpochs, availableCharts);
 
     if (currTo < windowSize) {
