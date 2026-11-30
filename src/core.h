@@ -8,6 +8,7 @@
 #include <QThread>
 #include <QVariantList>
 #include <QHash>
+#include <atomic>
 #ifdef FLASHER
 #include "flasher/deviceflasher.h"
 #endif
@@ -32,6 +33,7 @@
 #include "scene3d_control_menu_controller.h"
 #include "hotkeys_controller.h"
 #include "device_manager_wrapper.h"
+#include "firmware_upgrade_session.h"
 #include "link_manager_wrapper.h"
 #include "device_topology_model.h"
 #include "tile_manager.h"
@@ -39,6 +41,8 @@
 #include "data_horizon.h"
 #include "mosaic_index_provider.h"
 #include "ui_keepalive.h"
+#include "mission_plan_controller.h"
+#include "mission_run.h"
 
 
 class Core : public QObject
@@ -67,10 +71,12 @@ public:
     Q_PROPERTY(bool              isAppendMode                 READ getIsAppendMode                 NOTIFY isAppendModeChanged)
     Q_PROPERTY(QString           fileTitle                    READ getFileTitle                    NOTIFY fileTitleChanged)
     Q_PROPERTY(bool              isFileOpening                READ getIsFileOpening                NOTIFY sendIsFileOpening)
-    Q_PROPERTY(bool              isSeparateReading            READ getIsSeparateReading            CONSTANT)
     Q_PROPERTY(QString           ch1Name                      READ getChannel1Name                 NOTIFY channelListUpdated FINAL)
     Q_PROPERTY(QString           ch2Name                      READ getChannel2Name                 NOTIFY channelListUpdated FINAL)
     Q_PROPERTY(int               dataProcessorState           READ getDataProcessorState           NOTIFY dataProcessorStateChanged)
+    Q_PROPERTY(bool              processingIdle               READ getProcessingIdle               NOTIFY processingIdleChanged)
+    Q_PROPERTY(QVariantMap       processingActivity           READ getProcessingActivity           NOTIFY processingActivityChanged)
+    Q_PROPERTY(bool              fileOpened                   READ getIsFileOpened                 NOTIFY fileOpenedChanged)
     Q_PROPERTY(int               mapTileProviderId            READ getMapTileProviderId            NOTIFY mapTileProviderChanged)
     Q_PROPERTY(QString           mapTileProviderName          READ getMapTileProviderName          NOTIFY mapTileProviderChanged)
     Q_PROPERTY(QVariantList      mapTileProviders             READ getMapTileProviders             CONSTANT)
@@ -80,6 +86,10 @@ public:
     Q_PROPERTY(bool              needForceZooming             READ getNeedForceZooming             WRITE setNeedForceZooming NOTIFY needForceZoomingChanged)
     Q_PROPERTY(bool              posZeroing                   READ getPosZeroing                   NOTIFY posZeroingChanged)
     Q_PROPERTY(int               bottomTrackEditTool          READ getBottomTrackEditTool          WRITE setBottomTrackEditTool          NOTIFY bottomTrackEditToolChanged)
+    Q_PROPERTY(bool              contactPlacementArmed        READ getContactPlacementArmed        WRITE setContactPlacementArmed        NOTIFY contactPlacementArmedChanged)
+    Q_PROPERTY(bool              goToPlacementArmed           READ getGoToPlacementArmed           WRITE setGoToPlacementArmed           NOTIFY goToPlacementArmedChanged)
+    Q_PROPERTY(int               klfEpochIndexSize            READ klfEpochIndexSize                                                     NOTIFY klfEpochIndexSizeChanged)
+    Q_PROPERTY(bool              missionEditorActive          READ getMissionEditorActive          WRITE setMissionEditorActive          NOTIFY missionEditorActiveChanged)
 
     MosaicIndexProvider* getMosaicIndexProviderPtr();
     void setEngine(QQmlApplicationEngine *engine);
@@ -89,10 +99,8 @@ public:
     DeviceManagerWrapper* getDeviceManagerWrapperPtr() const;
     LinkManagerWrapper* getLinkManagerWrapperPtr() const;
     DeviceTopologyModel* getDeviceTopologyModelPtr() const;
-#ifdef SEPARATE_READING
-    QString getTryOpenedfilePath() const;
-    void stopDeviceManagerThread() const;
-#endif
+    mission::MissionPlanController* getMissionPlanControllerPtr() const;
+    mission::MissionRunTracker* getMissionRunTrackerPtr() const;
     void setConsoleOutputEnabled(bool enabled);
     bool isConsoleOutputEnabled() const { return consoleOutputEnabled_; }
     Q_INVOKABLE void consoleInfo(QString msg);
@@ -105,9 +113,6 @@ public:
     void saveLLARefToSettings();
     Q_INVOKABLE void saveCameraViewToSettings();
     void removeLinkManagerConnections();
-#ifdef SEPARATE_READING
-    void removeDeviceManagerConnections();
-#endif
     QHash<QUuid, QString> getLinkNames() const;
     void shutdownBackgroundWorkers();
     bool getIsGPSAlive() const { return isGPSAlive_; };
@@ -137,19 +142,24 @@ public:
     void deferStartupFileOpen(const QString& filePath);
     Q_INVOKABLE void notifyUiSettingsApplied();
 
+    bool getPosZeroing() const { return isActiveZeroing_; }
+    int  getBottomTrackEditTool() const { return bottomTrackEditTool_; }
+    bool getContactPlacementArmed() const { return contactPlacementArmed_; }
+    bool getGoToPlacementArmed() const { return goToPlacementArmed_; }
+    bool getMissionEditorActive() const { return missionEditorActive_; }
+    QString missionDirectoryFor(const QString& logDir) const;
+    int klfEpochIndexSize() const;
+    bool getProcessingIdle() const { return processingIdle_.load(); }
+    QVariantMap getProcessingActivity() const { return processingActivity_; }
+    bool getIsFileOpened() const;
+    bool echogramSyncCursor() const { return echogramSyncCursor_; }
+    bool echogramSyncView() const { return echogramSyncView_; }
+
 public slots:
     void setIsGPSAlive(bool state) { qDebug() << "Core::setIsGPSAlive" << state; isGPSAlive_ = state; emit isGPSAliveChanged(); }
 
-#ifdef SEPARATE_READING
-    void openLogFile(const QString& filePath, bool isAppend = false, bool onCustomEvent = false);
-    bool closeLogFile(bool onOpen = false);
-    void onFileStartOpening();
-    void onFileReadEnough();
-    void onFileOpenBreaked(bool onOpen);
-#else
     void openLogFile(const QString& filePath, bool isAppend = false, bool onCustomEvent = false);
     bool closeLogFile();
-#endif
     void onRequestClearing();
 
     void onFileOpened();
@@ -169,12 +179,16 @@ public slots:
     void setUseGPS(bool state);
     bool exportComplexToCSV(QString filePath);
     bool exportUSBLToCSV(QString filePath);
+    bool exportUsblDiagToCSV(QString filePath);
     bool exportPlotAsCVS(QString filePath, const ChannelId& channelId, float decimation = 0);
     bool exportPlotAsXTF(QString filePath);
     Q_INVOKABLE bool csvExportFieldEnabled(const QString& key) const;
     Q_INVOKABLE void setCsvExportField(const QString& key, bool enabled);
     Q_INVOKABLE void resetCsvExportFields();
     Q_INVOKABLE QString defaultExportDirectory() const;
+    Q_INVOKABLE QString exportFileStem() const;
+    Q_INVOKABLE QString exportSourceName() const;
+    Q_INVOKABLE QString exportFilePath(const QString& folder, const QString& fileName) const;
     void refreshMosaicProcessing();
     void setPlotStartLevel(int level);
     void setPlotStopLevel(int level);
@@ -202,13 +216,16 @@ public slots:
     Q_INVOKABLE void setMosaicSource(int source);
     Q_INVOKABLE void setMosaicFakeCoordsLastN(int n);
     Q_INVOKABLE void setMosaicFakeCoordsClearOldData(bool state);
-    bool getPosZeroing() const { return isActiveZeroing_; }
-    int  getBottomTrackEditTool() const { return bottomTrackEditTool_; }
     Q_INVOKABLE void setBottomTrackEditTool(int tool);
+    Q_INVOKABLE void setContactPlacementArmed(bool armed);
+    /** "Go here" tool: while armed every tap in the 3D scene picks the point the vehicle is sent to (see MissionRunController). */
+    Q_INVOKABLE void setGoToPlacementArmed(bool armed);
+    Q_INVOKABLE void setMissionEditorActive(bool active);
+
+    Q_INVOKABLE bool exportKlfFragment(int firstEpoch, int lastEpoch, QString filePath);
     Q_INVOKABLE bool getIsFileOpening() const;
     Q_INVOKABLE bool getIsAppendMode() const;
     Q_INVOKABLE QString getFileTitle() const;
-    Q_INVOKABLE bool getIsSeparateReading() const;
     Q_INVOKABLE int getDataProcessorState() const;
     Q_INVOKABLE QString getChannel1Name() const;
     Q_INVOKABLE QString getChannel2Name() const;
@@ -216,18 +233,23 @@ public slots:
     Q_INVOKABLE void setEchogramSyncCursor(bool state);
     Q_INVOKABLE void setEchogramSyncView(bool state);
     Q_INVOKABLE void setAimFieldsMask(int mask);
-    bool echogramSyncCursor() const { return echogramSyncCursor_; }
-    bool echogramSyncView() const { return echogramSyncView_; }
     void broadcastEpochCursor(qPlot2D* source, int epoch, float depth, int channel);
     void broadcastCursorClear(qPlot2D* source);
+    void broadcastLiveHold(qPlot2D* source);
+    void broadcastLiveHoldEnd(qPlot2D* source, bool toLiveEnd);
+    void updateLiveHoldPause();
+    void clearEpochCursors();
+    Q_INVOKABLE void returnEchogramsToLiveEnd();
     Q_INVOKABLE void broadcastEchogramTime(QObject* source, double timelinePos);        // time/scroll → gated by echogramSyncCursor_
     Q_INVOKABLE void broadcastEchogramVertical(QObject* source, double from, double to); // vertical zoom+offset → gated by echogramSyncView_
+    Q_INVOKABLE void broadcastEchogramVerticalReset(QObject* source);
     Q_INVOKABLE void registerSyncLoupePlot(QObject* plotObj);
     Q_INVOKABLE QVariant getConvertedMousePos(int indx, int mouseX, int mouseY);
 
     Q_INVOKABLE void setIsAttitudeExpected(bool state);
     Q_INVOKABLE void setMapTileProvider(int providerId);
     Q_INVOKABLE void toggleMapTileProvider();
+    Q_INVOKABLE void switchToPreviousMapTileProvider();
     Q_INVOKABLE int getMapTileProviderId() const;
     Q_INVOKABLE QString getMapTileProviderName() const;
     Q_INVOKABLE QVariantList getMapTileProviders() const;
@@ -239,6 +261,7 @@ public slots:
     Q_INVOKABLE void setMapTileLoadingEnabled(bool enabled);
     Q_INVOKABLE bool getBringWindowToFrontEnabled() const;
     Q_INVOKABLE void setBringWindowToFrontEnabled(bool enabled);
+    Q_INVOKABLE void reloadStartupSettings();
     Q_INVOKABLE void moveAppToBackground();
     Q_INVOKABLE void requestDismissTransientUi();
     Q_INVOKABLE void setActiveTransientUi(QObject* who);
@@ -258,6 +281,9 @@ signals:
     void sendIsFileOpening();
     void channelListUpdated();
     void dataProcessorStateChanged();
+    void processingIdleChanged();
+    void processingActivityChanged();
+    void fileOpenedChanged();
     void needForceZoomingChanged();
     void isGPSAliveChanged();
     void loggingKlfChanged();
@@ -272,17 +298,20 @@ signals:
     void mapTileLoadingEnabledChanged();
     void posZeroingChanged();
     void bottomTrackEditToolChanged();
+    void contactPlacementArmedChanged();
+    void goToPlacementArmedChanged();
+    void klfEpochIndexSizeChanged();
+    void missionEditorActiveChanged();
     void languageChanged();
-
-#ifdef SEPARATE_READING
-    void sendCloseLogFile(bool onOpen = false);
-#endif
 
 private slots:
     void onFileStopsOpening();
     void onSendMapTextureIdByTileIndx(const map::TileIndex& tileIndx, GLuint textureId); // TODO: maybe store map texture id in mapView
     void onDataProcesstorStateChanged(const DataProcessorType& state);
+    void onProcessingIdleChanged(bool idle);
+    void onProcessingActivityChanged(const QVariantMap& activity);
     void onSendFrameInputToLogger(QUuid uuid, Link* link, const Parsers::FrameParser& frame);
+    void pushMissionRunTelemetry();
 
 private:
     /*methods*/
@@ -324,6 +353,7 @@ private:
     void loadCameraViewFromSettings();
     void onTgcParamsChanged();
     int loadSavedMapTileProviderId() const;
+    void rememberPreviousMapTileProvider(int providerId);
     void resetRealtimeSessionState();
     void restoreRealtimeProcessingFlags();
     void releasePlotCaches();
@@ -355,6 +385,8 @@ private:
     std::unique_ptr<DeviceManagerWrapper> deviceManagerWrapperPtr_;
     std::unique_ptr<LinkManagerWrapper> linkManagerWrapperPtr_;
     std::unique_ptr<DeviceTopologyModel> deviceTopologyModelPtr_;
+    std::unique_ptr<mission::MissionPlanController> missionPlanControllerPtr_;
+    std::unique_ptr<mission::MissionRunTracker> missionRunTrackerPtr_;
     InternetManager* internetManager_;
     QThread* internetThread_;
     std::unique_ptr<map::TileManager> tileManager_;
@@ -362,12 +394,6 @@ private:
     DataProcessor* dataProcessor_;
     QThread* dataProcThread_;
     std::unique_ptr<DataHorizon> dataHorizon_; // this thread
-
-#ifdef SEPARATE_READING
-    QString tryOpenedfilePath_;
-    bool fileIsCompleteOpened_ = false;
-    QList<QMetaObject::Connection> deviceManagerWrapperConnections_;
-#endif
 
     QQmlApplicationEngine* qmlAppEnginePtr_;
     Dataset* datasetPtr_;
@@ -394,6 +420,7 @@ private:
     bool isAppendMode_ = false;
     QStringList appendedFiles_;
     QList<QUuid> openLinkOrder_;
+    QString lastFileTitle_; // guards fileTitleChanged against the link model's periodic row touches
     QSet<QUuid> receivingLinks_; // links currently receiving data; window is raised on the empty→non-empty edge
 
     bool isGPSAlive_;
@@ -403,7 +430,7 @@ private:
     bool metered_ = false;
     bool deferTilesOnMetered_ = true;
     bool mapTileLoadingEnabled_ = true;
-    bool bringWindowToFrontEnabled_ = true;
+    bool bringWindowToFrontEnabled_ = false;
     bool needForceZooming_ = false; // debug
 
     bool fixBlackStripesState_;
@@ -413,6 +440,10 @@ private:
     bool isActiveZeroing_;
     bool isBottomTrackZeroing_;
     int  bottomTrackEditTool_ = 0;
+    bool contactPlacementArmed_ = false;
+    bool goToPlacementArmed_ = false;
+    bool missionEditorActive_ = false;
+    int  previousMapTileProviderId_ = -1;
 
 #ifdef FLASHER
     Q_PROPERTY(QString flasherTextInfo READ flasherTextInfo NOTIFY dev_flasher_changed)
@@ -437,10 +468,14 @@ signals:
 #endif
 
 private:   // reset access after the (signals-terminated) FLASHER block — else these leak into signals: under -DFLASHER
+    FirmwareUpgradeSession upgradeSession_;
+
     QVector<QMetaObject::Connection> dataProcessorConnections_;
     QVector<QMetaObject::Connection> dataHorizonConnections_;
 
     DataProcessorType dataProcessorState_ = DataProcessorType::kUndefined;
+    std::atomic<bool> processingIdle_{true};
+    QVariantMap processingActivity_;
 
     ChannelId lastCh1_;
     uint8_t   lastSub1_;

@@ -23,7 +23,9 @@ QtObject {
         { key: "apVoltage", label: qsTr("Battery"),        unit: "V",            group: "autopilot" },
         { key: "apCurrent", label: qsTr("Current"),        unit: "A",            group: "autopilot" },
         { key: "apMode",    label: qsTr("Flight mode"),    unit: "",             group: "autopilot" },
-        { key: "apArm",     label: qsTr("Arm state"),      unit: "",             group: "autopilot" }
+        { key: "apArm",     label: qsTr("Arm state"),      unit: "",             group: "autopilot" },
+        { key: "apLink",    label: qsTr("Autopilot link"), unit: "%",            group: "autopilot" },
+        { key: "echoDelivery", label: qsTr("Echogram delivery"), unit: "%",      group: "general" }
     ]
 
     // USBL fields — deliberately NOT in `fields`, so the palette is unchanged for the
@@ -46,8 +48,20 @@ QtObject {
         { key: "usblAge",         label: qsTr("Fix age"),         unit: qsTr("s"),  group: "usbl", addressable: true },
         { key: "usblState",       label: qsTr("Acoustic link"),   unit: "",         group: "usbl", addressable: true },
         { key: "usblAddress",     label: qsTr("Last beacon"),     unit: "",         group: "usbl" },
-        { key: "usblPresent",     label: qsTr("USBL data"),       unit: "",         group: "usbl" }
+        { key: "usblPresent",     label: qsTr("USBL data"),       unit: "",         group: "usbl" },
+        { key: "usblAntenna",     label: qsTr("Antenna"),         unit: "",         group: "usbl", addressable: true },
+        { key: "usblFit",         label: qsTr("Array fit misfit"), unit: "",        group: "usbl", addressable: true },
+        { key: "usblDirWidth",    label: qsTr("Direction width"), unit: "°",        group: "usbl", addressable: true },
+        { key: "usblWeakCh",      label: qsTr("Weakest channel"), unit: qsTr("dB"), group: "usbl", addressable: true },
+        { key: "usblAltMargin",   label: qsTr("Alt. direction margin"), unit: qsTr("dB"), group: "usbl", addressable: true }
     ]
+
+    readonly property var _usblAntennaText: ({
+        "ok":    qsTr("OK"),
+        "check": qsTr("CHECK"),
+        "fault": qsTr("FAULT"),
+        "none":  "—"
+    })
 
     // Codes from UsblFieldLogic, translated here — the logic module never returns prose.
     readonly property var _usblStateText: ({
@@ -75,6 +89,40 @@ QtObject {
     // of this file.
     function _usblEntry(ds, addr) {
         return ds ? UsblLogic.pick(ds.usblSolutions, addr) : null
+    }
+    function _usblDiagEntry(ds, addr) {
+        return ds ? UsblLogic.pick(ds.usblDiagnostics, addr) : null
+    }
+    function _usblDiagThr(store) {
+        return store ? store.usblDiagThresholds : null
+    }
+    function usblDiagDefaults() { return UsblLogic.diagThresholds(null) }
+    function usblDeadBelowDb() { return UsblLogic.DEAD_BELOW_DB }
+    function usblAntennaCode(diag, store) { return UsblLogic.antennaCode(diag, _usblDiagThr(store)) }
+    function usblAntennaText(code) { return _usblAntennaText[code] || "—" }
+    function usblLevelSeverity(db, store) { return UsblLogic.levelSeverity(db, _usblDiagThr(store)) }
+    function usblMetricSeverity(name, v, store) { return UsblLogic.metricSeverity(name, v, _usblDiagThr(store)) }
+    function usblSeverityInk(sev, okInk, noneInk) {
+        if (sev === 2) return AppPalette.linkDownText
+        if (sev === 1) return AppPalette.linkIdleText
+        var ok = okInk !== undefined ? okInk : AppPalette.text
+        if (sev === 0) return ok
+        return noneInk !== undefined ? noneInk : ok
+    }
+    function usblAntennaInk(code) {
+        if (code === "fault") return AppPalette.linkDownText
+        if (code === "check") return AppPalette.linkIdleText
+        if (code === "ok") return AppPalette.text
+        return AppPalette.textMuted
+    }
+    function formatAgeMs(ms) {
+        if (!(ms >= 0)) return ""
+        var s = ms / 1000
+        if (s < 10)  return s.toFixed(1) + qsTr(" s")
+        if (s < 100) return Math.round(s) + qsTr(" s")
+        var m = s / 60
+        if (m < 100) return Math.round(m) + qsTr(" m")
+        return Math.round(m / 60) + qsTr(" h")
     }
     // `store.nowMs` is WorkspaceStore's 1 s clock, and it has to exist: Date.now() inside a
     // binding is evaluated once and then frozen, so without a ticking property `usblAge` and
@@ -130,6 +178,8 @@ QtObject {
         if (UsblLogic.isUsblField(key)) {
             if (key === "usblPresent")
                 return !!(ds && ds.hasUsblData)
+            if (UsblLogic.isDiagField(key))
+                return UsblLogic.isValid(key, _usblDiagEntry(ds, addr), _nowMs(store), _usblDiagThr(store))
             return UsblLogic.isValid(key, _usblEntry(ds, addr), _nowMs(store))
         }
         switch (key) {
@@ -147,6 +197,8 @@ QtObject {
         case "apCurrent": return _autopilotValid(dmw) && !isNaN(dmw.vruCurrent)
         case "apMode":    return _autopilotValid(dmw) && dmw.pilotModeState >= 0
         case "apArm":     return _autopilotValid(dmw) && dmw.pilotArmState >= 0
+        case "apLink":    return !!(dmw && dmw.autopilotOnline && dmw.autopilotLinkQuality >= 0)
+        case "echoDelivery": return !!(dmw && dmw.echogramDeliveryKnown)
         }
         return false
     }
@@ -180,9 +232,13 @@ QtObject {
         case "apCurrent":
             return (dmw && !isNaN(dmw.vruCurrent)) ? (dmw.vruCurrent.toFixed(1) + " A") : "—"
         case "apMode":
-            return (dmw && dmw.pilotModeState >= 0) ? String(dmw.pilotModeState) : "—"
+            return (dmw && dmw.pilotModeState >= 0) ? dmw.autopilotModeName : "—"
         case "apArm":
             return (dmw && dmw.pilotArmState >= 0) ? (dmw.pilotArmState > 0 ? "ARMED" : "DISARMED") : "—"
+        case "apLink":
+            return (dmw && dmw.autopilotOnline && dmw.autopilotLinkQuality >= 0) ? (dmw.autopilotLinkQuality + " %") : "—"
+        case "echoDelivery":
+            return (dmw && dmw.echogramDeliveryKnown) ? (dmw.averageChartLosses + " %") : "—"
         }
         return "—"
     }
@@ -193,6 +249,9 @@ QtObject {
     function _formatUsbl(key, ds, store, addr) {
         if (key === "usblPresent")
             return (ds && ds.hasUsblData) ? qsTr("yes") : qsTr("no")
+
+        if (UsblLogic.isDiagField(key))
+            return _formatUsblDiag(key, _usblDiagEntry(ds, addr), _usblDiagThr(store))
 
         var e = _usblEntry(ds, addr)
         var now = _nowMs(store)
@@ -217,6 +276,21 @@ QtObject {
         return String(v)
     }
 
+    function _formatUsblDiag(key, d, thr) {
+        if (key === "usblAntenna")
+            return d ? usblAntennaText(UsblLogic.antennaCode(d, thr)) : "—"
+        var v = UsblLogic.rawValue(key, d, 0, thr)
+        if (v === null || v === undefined)
+            return "—"
+        switch (key) {
+        case "usblFit":       return v
+        case "usblDirWidth":  return v
+        case "usblWeakCh":    return qsTr("ch%1 %2 dB").arg(d.weakChannel).arg(v)
+        case "usblAltMargin": return v + " " + qsTr("dB")
+        }
+        return String(v)
+    }
+
     function sampleValue(key, store) {
         switch (key) {
         case "time":      return (store && store.systemTimeValid) ? store.systemTimeHms : "12:34:56"
@@ -231,8 +305,10 @@ QtObject {
         case "sysBattery": return "87 %"
         case "apVoltage": return "12.4 V"
         case "apCurrent": return "3.2 A"
-        case "apMode":    return "3"
+        case "apMode":    return "Auto"
         case "apArm":     return "ARMED"
+        case "apLink":    return "98 %"
+        case "echoDelivery": return "96 %"
         case "usblRange":       return "18.3 " + qsTr("m")
         case "usblAzimuth":     return "127.4°"
         case "usblElevation":   return "-22.8°"
@@ -243,6 +319,11 @@ QtObject {
         case "usblState":       return _usblStateText["tracking"]
         case "usblAddress":     return "2"
         case "usblPresent":     return qsTr("yes")
+        case "usblAntenna":     return _usblAntennaText["ok"]
+        case "usblFit":         return "0.012"
+        case "usblDirWidth":    return "9°×26°"
+        case "usblWeakCh":      return qsTr("ch%1 %2 dB").arg(1).arg("-1.4")
+        case "usblAltMargin":   return "4.4 " + qsTr("dB")
         }
         return "—"
     }

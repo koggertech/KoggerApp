@@ -15,7 +15,7 @@ Slider {
     property int knobSize: Math.round(28 * AppPalette.scale)
 
     property string toolTipText: ""
-    property bool showValueTip: true
+    property bool showValueTip: false
     property int valueDecimals: 0
     property real valueDivisor: 1.0
     property string valueSuffix: ""
@@ -82,7 +82,7 @@ Slider {
         }
     }
 
-    KToolTip {
+    KLazyToolTip {
         targetItem: control
         shown: control.showValueTip && (control.pressed || control.hovered) && control.enabled
         text: control.toolTipText.length > 0

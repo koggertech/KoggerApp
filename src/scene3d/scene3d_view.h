@@ -26,6 +26,9 @@
 #include "ruler_tool.h"
 #include "geojson_layer.h"
 #include "geojson_controller.h"
+#include "mission_layer.h"
+#include "mission_controller.h"
+#include "mission_run_controller.h"
 #include "data_processor.h"
 #include "animator.h"
 #include "smoother.h"
@@ -44,12 +47,19 @@ class GraphicsScene3dView : public QQuickFramebufferObject
     Q_PROPERTY(QObject* ruler READ ruler CONSTANT)
     Q_PROPERTY(bool geoJsonEnabled READ geoJsonEnabled WRITE setGeoJsonEnabled NOTIFY geoJsonEnabledChanged)
     Q_PROPERTY(QObject* geoJsonController READ geoJsonController CONSTANT)
+    Q_PROPERTY(QObject* missionController READ missionController CONSTANT)
+    Q_PROPERTY(QObject* missionRunController READ missionRunController CONSTANT)
+    Q_PROPERTY(QRectF missionSafeArea READ missionSafeArea WRITE setMissionSafeArea NOTIFY missionSafeAreaChanged)
     Q_PROPERTY(QObject* usblLayer READ usblLayer CONSTANT)
     Q_PROPERTY(bool cameraPerspective READ cameraPerspective NOTIFY cameraPerspectiveChanged)
     Q_PROPERTY(bool updateSurface READ updateSurface NOTIFY updateSurfaceChanged)
     Q_PROPERTY(int dataZoom READ dataZoom NOTIFY sendDataZoom)
+    Q_PROPERTY(bool sceneContentVisible READ sceneContentVisible NOTIFY sceneContentVisibleChanged)
     Q_PROPERTY(bool followReturnPending READ followReturnPending NOTIFY followReturnStateChanged)
     Q_PROPERTY(int followReturnSeconds READ followReturnSeconds NOTIFY followReturnStateChanged)
+    Q_PROPERTY(int followReturnRemainingMs READ followReturnRemainingMs NOTIFY followReturnStateChanged)
+    Q_PROPERTY(double followReturnDeadlineMs READ followReturnDeadlineMs NOTIFY followReturnStateChanged)
+    Q_PROPERTY(int syncEpochIndex READ syncEpochIndex NOTIFY syncEpochIndexChanged)
     Q_PROPERTY(bool syncLoupeOverlayVisible READ syncLoupeOverlayVisible NOTIFY syncLoupeStateChanged)
     Q_PROPERTY(int syncLoupeEpochIndex READ syncLoupeEpochIndex NOTIFY syncLoupeStateChanged)
     Q_PROPERTY(float syncLoupeDepthFrom READ syncLoupeDepthFrom NOTIFY syncLoupeStateChanged)
@@ -122,6 +132,8 @@ public:
         friend class GraphicsScene3dRenderer;
         friend class RulerController;
         friend class UsblLayerController;
+        friend class MissionController;
+        friend class MissionRunController;
 
         Camera* cameraListener_ = nullptr;
 
@@ -235,13 +247,17 @@ public:
     bool cameraPerspective() const;
     bool updateSurface() const;
     int dataZoom() const { return dataZoomIndx_; }
+    bool sceneContentVisible() const { return sceneContentVisible_; }
     bool followReturnPending() const;
     int followReturnSeconds() const;
+    int followReturnRemainingMs() const;
+    double followReturnDeadlineMs() const;
     Dataset* dataset() const;
     void clear(bool cleanMap = false);
     void clearSurfaceViewRender();
     QVector3D calculateIntersectionPoint(const QVector3D &rayOrigin, const QVector3D &rayDirection, float planeZ) const;
     void updateProjection();
+    void refreshSceneContentVisible();
     void setNeedToResetStartPos(bool state);
     void forceUpdateDatasetLlaRef();
 
@@ -252,6 +268,16 @@ public:
     bool geoJsonEnabled() const;
     QObject* ruler() const;
     QObject* geoJsonController() const;
+    QObject* missionController() const;
+    QObject* missionRunController() const;
+    void setMissionPlan(mission::MissionPlanController* plan);
+    void setMissionRun(mission::MissionRunTracker* tracker);
+    void setMissionEditorActive(bool active);
+    void missionFitInView();
+    void missionFocusBounds(const QVector3D& minB, const QVector3D& maxB);
+    QRectF missionSafeArea() const { return missionSafeArea_; }
+    void setMissionSafeArea(const QRectF& rect);
+    QRectF missionVisibleRect() const;
     QObject* usblLayer() const;
     bool syncLoupeOverlayVisible() const;
     int syncLoupeEpochIndex() const;
@@ -294,12 +320,15 @@ public:
     void setGridVisibility(bool state);
     void setUseAngleLocation(bool state);
     void setNavigatorViewLocation(bool state);
+    void setSmoothFollow(bool state);
 
     void setCompassState(bool state);
     void setCompassPos(int val);
     void setCompassSize(int val);
     void setScaleBarState(bool state);
     void setUsblLayerVisible(bool state);
+    void setUsblBeaconTrackDots(bool state);
+    void setUsblHeadTrackDots(bool state);
     void setShadowsEnabled(bool state);
     void setShadowVectorX(float value);
     void setShadowVectorY(float value);
@@ -321,8 +350,12 @@ public:
     void setSyncLoupeZoom(int val);
     void setSyncLoupeZoomAdjusting(bool adjusting);
     void setSyncEpochIndex(int epochIndex);
+    int syncEpochIndex() const;
+    Q_INVOKABLE void clearEpochSync();
     void setEpochSyncEnabled(bool state);
     bool isEpochSyncEnabled() const { return epochSyncEnabled_; }
+    void setContactPlacementArmed(bool armed);
+    void setGoToPlacementArmed(bool armed);
 
     void setActiveZeroing(bool state);
 
@@ -333,10 +366,10 @@ public Q_SLOTS:
     void setSceneBoundingBoxVisible(bool visible);
     void fitAllInView();
     void setIsometricView();
+    void setCameraAngles(qreal yawDeg, qreal pitchDeg);
     void setCancelZoomView();
     void setMapView();
     void setMapViewAnimated();
-    void setLastEpochFocusView(bool useAngle, bool useNavigatorView);
     void setIdleMode();
     void setVerticalScale(float scale);
     void shiftCameraZAxis(float shift);
@@ -370,12 +403,15 @@ signals:
     void sendDataRectRequest(float minX, float minY, float maxX, float maxY);
     void sendLlaRef(LLARef viewLlaRef);
     void sendDataZoom(int zoom);
+    void sceneContentVisibleChanged();
+    void missionSafeAreaChanged();
     void sendMapTextureIdByTileIndx(const map::TileIndex& tileIndx, GLuint textureId);
     void geoJsonEnabledChanged();
     void sendCameraEpIndxs(const QVector<QPair<int, QSet<TileKey>>>& epIndxs);
     void sendVisibleTileKeys(int zoomIndx, const QSet<TileKey>& tileKeys);
     void forceSingleZoomAutoStateChanged(bool active);
     void syncLoupeStateChanged();
+    void syncEpochIndexChanged();
     void verticalScaleChanged();
     void followReturnStateChanged();
 
@@ -395,14 +431,27 @@ private:
     void updateForceSingleZoomAutoState();
     void refreshSyncLoupePreview();
     bool tryProjectScreenToPlane(qreal x, qreal y, float planeZ, QVector3D& outPoint) const;
+    bool placeContactAt(qreal x, qreal y);
     void zoomAroundScreenAnchor(qreal delta, const QPointF& anchorPos);
     void queueWheelZoom(qreal steps, const QPointF& anchorPos);
     void stepWheelZoom();
     void cancelWheelZoom();
+    void stepKeyNudge();
+    void cancelKeyNudge();
     void resetHeadingToNorth();
     void notifyManualCameraInteraction();
     void beginFollowReturn();
     void cancelFollowReturn();
+    void holdFollowForContact();
+    void releaseFollowAfterContact();
+    void retargetFollow(const QVector3D& boatPos);
+    void snapFollow(const QVector3D& boatPos);
+    bool stepFollowRotation(bool instant);
+    void stepFollow();
+    void stopFollowTick();
+    QVector3D followSegmentPoint() const;
+    bool followSegmentDone() const;
+    QVector3D navigatorLeadOffset() const;
     void cancelCameraPoseAnim();
     void cancelVScaleAnim();
 
@@ -411,9 +460,13 @@ private:
     friend class BoatTrack;
     friend class RulerController;
     friend class UsblLayerController;
+    friend class MissionController;
+    friend class MissionRunController;
 
     bool getViewQuadNed(std::array<QPointF, 4>* quad) const;
     std::tuple<float, float, float, float> getFieldViewDim() const;
+    std::tuple<float, float, float, float> getFieldViewDim(const QRectF& screenRect) const;
+    QPointF missionProjectionShift() const;
     std::shared_ptr<Camera> m_camera;
     std::shared_ptr<Camera> m_axesThumbnailCamera;
     QPointF m_startMousePos = {0.0f, 0.0f};
@@ -427,6 +480,17 @@ private:
     std::shared_ptr<RulerTool> rulerTool_;
     std::shared_ptr<GeoJsonLayer> geoJsonLayer_;
     GeoJsonController* geoJsonController_{nullptr};
+    std::shared_ptr<MissionLayer> missionLayer_;
+    std::shared_ptr<MissionLayer> missionRunLayer_;
+    MissionController* missionController_{nullptr};
+    MissionRunController* missionRunController_{nullptr};
+    bool missionEditorActive_{false};
+    bool missionBlockCameraMove_{false};
+    QVector2D missionSavedRotAngle_;
+    float missionSavedDist_{0.0f};
+    QVector3D missionSavedLookAt_;
+    QRectF missionSafeArea_;
+    bool missionRefitOnSafeArea_{false};
     std::shared_ptr<BoatTrack> boatTrack_;
     std::shared_ptr<BottomTrack> m_bottomTrack;
     std::shared_ptr<PolygonGroup> m_polygonGroup;
@@ -445,6 +509,7 @@ private:
     ActiveMode lastMode_ = ActiveMode::BottomTrackVertexSelectionMode;
     QRect m_comboSelectionRect = { 0, 0, 0, 0 };
     Ray m_ray;
+    bool contactPlacementArmed_ = false;
     float m_verticalScale = 1.0f;
     bool m_isSceneBoundingBoxVisible = true;
     Dataset* datasetPtr_ = nullptr;
@@ -471,6 +536,7 @@ private:
     bool gridVisibility_;
     bool useAngleLocation_;
     bool navigatorViewLocation_;
+    bool smoothFollow_ = true;
     bool isNorth_;
     QTimer* testingTimer_;
 
@@ -487,12 +553,29 @@ private:
     QTimer* wheelZoomTimer_ = nullptr;
     qreal wheelZoomResidual_ = 0.0;
     QPointF wheelZoomAnchor_;
+    QTimer* keyNudgeTimer_ = nullptr;
+    Smoother keyPanXSmoother_;
+    Smoother keyPanYSmoother_;
+    Smoother keyVScaleSmoother_;
+    QPointF keyPanResidual_;
+    qreal keyVScaleResidual_ = 0.0;
     bool followSuspended_ = false;
+    bool contactFollowPending_ = false;
     bool positionsLive_ = false;
     QTimer* followResumeTimer_ = nullptr;
     QTimer* followTickTimer_ = nullptr;
     QTimer* positionsLiveTimer_ = nullptr;
     QVector3D followReturnStartLookAt_;
+    QTimer* followFrameTimer_ = nullptr;
+    QElapsedTimer followFixClock_;
+    QElapsedTimer followSegClock_;
+    QElapsedTimer followNotifyClock_;
+    QVector3D followSegFrom_;
+    QVector3D followSegTo_;
+    float followSegDurS_ = 0.0f;
+    float followFixIntervalS_ = -1.0f;
+    Smoother followNSmoother_;
+    Smoother followESmoother_;
     bool shadowsEnabled_;
     QVector3D shadowVector_;
     float shadowIntensity_;
@@ -525,6 +608,7 @@ private:
     int datasetState_ = -1;
 
     int dataZoomIndx_;
+    bool sceneContentVisible_ = true;
     bool cameraIsMoveUp_;
     float lastMinX_;
     float lastMaxX_;
@@ -551,6 +635,9 @@ private:
     qreal pinchPanZoomWeight_ = 1.0;
     qreal pinchTiltWeight_ = 0.0;
     qreal pinchRotateWeight_ = 0.0;
+    QPointF pinchPanAccumPx_;
+    qreal pinchTiltAccumPx_ = 0.0;
+    qreal pinchRotateAccumDeg_ = 0.0;
     QElapsedTimer pinchGestureTimer_;
 };
 

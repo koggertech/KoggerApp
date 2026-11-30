@@ -10,6 +10,7 @@
 #include "delaunay.h"
 #include "math_defs.h"
 #include "isobaths_defs.h"
+#include "surface_export_snapshot.h"
 #include "surface_tile.h"
 
 
@@ -34,6 +35,7 @@ public:
     void restoreTilesFromCache(const TileMap& tiles);
     void setEdgeLimit(float val);
     void rebuildColorIntervals();
+    void ensureColorIntervals();
     void setSurfaceStepSize(float val);
     void setThemeId(int val);
     void setExtraWidth(int val);
@@ -47,12 +49,14 @@ public:
     int getColorIntervalsCount() const;
     float getMinZ() const;
     float getMaxZ() const;
+    SurfaceExportSnapshotPtr makeExportSnapshot(quint64 knownRevision) const;
 
 private:
+    quint64 exportRevision() const;
+    bool isTriangleInWork(const delaunay::Triangle& t) const;
     void writeTriangleToMesh(const QVector3D& A, const QVector3D& B, const QVector3D& C, QSet<SurfaceTile*>& updatedTiles);
     void ensureTileInited(SurfaceTile* tile, int tileSidePix);
     void ensureTilesInitedBatch(const QHash<TileKey, SurfaceTile*>& tiles, int tileSidePix);
-    QVector<QVector3D> generateExpandedPalette(int totalColors) const;
     void updateTexture() const;
     void propagateBorderHeights(QSet<SurfaceTile*>& changedTiles);
     void refreshAfterEdgeLimitChange();

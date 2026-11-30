@@ -197,6 +197,12 @@ void GraphicsScene3dRenderer::drawObjects()
         projection.ortho(-orth_v*aspect_ratio, orth_v*aspect_ratio, -orth_v, orth_v, orth_v * nearPlaneOrthoCoeff, orth_v * farPlaneOrthoCoeff);
     }
 
+    if (!projectionShift_.isNull()) {
+        QMatrix4x4 shiftMatrix;
+        shiftMatrix.translate(static_cast<float>(projectionShift_.x()), static_cast<float>(projectionShift_.y()), 0.0f);
+        projection = shiftMatrix * projection;
+    }
+
     view = m_camera.m_view;
     model.scale(1.0f, 1.0f, m_verticalScale);
 
@@ -212,7 +218,7 @@ void GraphicsScene3dRenderer::drawObjects()
         imageViewRenderImpl_.render(this, m_projection * view * m_model, m_shaderProgramMap);
         m_pointGroupRenderImpl.render(this, m_projection * view * m_model, m_shaderProgramMap);
         m_polygonGroupRenderImpl.render(this, m_projection * view * m_model, m_shaderProgramMap);
-        usblLayerRenderImpl_.render(this, m_projection * view * m_model, m_shaderProgramMap);
+        usblLayerRenderImpl_.render(this, m_model, view, m_projection, m_shaderProgramMap);
     }
     glDisable(GL_DEPTH_TEST);
 
@@ -220,7 +226,9 @@ void GraphicsScene3dRenderer::drawObjects()
         glEnable(GL_DEPTH_TEST);
         surfaceViewRenderImpl_.render(this,      m_projection * view * m_model, m_shaderProgramMap);
         //isobathsViewRenderImpl_.render(this,     m_model, view, m_projection, m_shaderProgramMap);
+        glDisable(GL_DEPTH_TEST);
         m_bottomTrackRenderImpl.render(this,     m_model, view, m_projection, m_shaderProgramMap);
+        glEnable(GL_DEPTH_TEST);
         m_boatTrackRenderImpl.render(this,       m_model, view, m_projection, m_shaderProgramMap);
         glDisable(GL_DEPTH_TEST);
 
@@ -327,34 +335,6 @@ void GraphicsScene3dRenderer::drawObjects()
         if (gridVisibility_ && !planeGridType_) {
             m_planeGridRenderImpl.render(this, m_model, view, m_projection, m_shaderProgramMap);
         }
-
-        //-----------Navigation arrow-------------
-        {
-            glEnable(GL_DEPTH_TEST);
-
-            QMatrix4x4 nModel;
-            nModel.setToIdentity();
-            nModel.translate(navigationArrowRenderImpl_.getPosition());
-            nModel.rotate(navigationArrowRenderImpl_.getAngle(), 0.f, 0.f, 1.f);
-            float distance =  m_camera.distToFocusPoint();
-            float perspFixFovRad = qDegreesToRadians(perspFixFov);
-            float factor = 2.0f * distance * std::tan(perspFixFovRad * 0.5f) / m_viewSize.height();
-            float worldScale = factor * 7.f * scaleFactor_;
-            float navigationArrowSizeFactor = 1.0f;
-            switch (qBound(1, navigationArrowRenderImpl_.getSize(), 5)) {
-            case 1: navigationArrowSizeFactor = 1.0f; break;
-            case 2: navigationArrowSizeFactor = 2.0f; break;
-            case 3: navigationArrowSizeFactor = 3.0f; break;
-            case 4: navigationArrowSizeFactor = 4.0f; break;
-            case 5: navigationArrowSizeFactor = 5.0f; break;
-            default: break;
-            }
-            nModel.scale(worldScale * navigationArrowSizeFactor);
-            navigationArrowRenderImpl_.render(this, projection * view * nModel, m_shaderProgramMap);
-
-            glDisable(GL_DEPTH_TEST);
-        }
-
     }
 
     //-----------Overlays that should work in any camera/reference state-------------
@@ -362,10 +342,54 @@ void GraphicsScene3dRenderer::drawObjects()
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     geoJsonLayerRenderImpl_.render(this, m_model, view, m_projection, m_shaderProgramMap);
+    missionRunLayerRenderImpl_.render(this, m_model, view, m_projection, m_shaderProgramMap);
+    missionLayerRenderImpl_.render(this, m_model, view, m_projection, m_shaderProgramMap);
+    glDisable(GL_BLEND);
+
+    //-----------Navigation arrow-------------
+    if (!isOut) {
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+
+        QMatrix4x4 nModel;
+        nModel.setToIdentity();
+        nModel.translate(navigationArrowRenderImpl_.getPosition());
+        nModel.rotate(navigationArrowRenderImpl_.getAngle(), 0.f, 0.f, 1.f);
+        float distance =  m_camera.distToFocusPoint();
+        float perspFixFovRad = qDegreesToRadians(perspFixFov);
+        float factor = 2.0f * distance * std::tan(perspFixFovRad * 0.5f) / m_viewSize.height();
+        float worldScale = factor * 7.f * scaleFactor_;
+        float navigationArrowSizeFactor = 1.0f;
+        switch (qBound(1, navigationArrowRenderImpl_.getSize(), 5)) {
+        case 1: navigationArrowSizeFactor = 1.0f; break;
+        case 2: navigationArrowSizeFactor = 2.0f; break;
+        case 3: navigationArrowSizeFactor = 3.0f; break;
+        case 4: navigationArrowSizeFactor = 4.0f; break;
+        case 5: navigationArrowSizeFactor = 5.0f; break;
+        default: break;
+        }
+        nModel.scale(worldScale * navigationArrowSizeFactor);
+        navigationArrowRenderImpl_.render(this, projection * view * nModel, m_shaderProgramMap);
+
+        glDisable(GL_DEPTH_TEST);
+    }
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     rulerToolRenderImpl_.render(this, m_model, view, m_projection, m_shaderProgramMap);
     glDisable(GL_BLEND);
 
     const bool scaleBarVisible = scaleBar_ && m_camera.getIsPerspective();
+
+    QRect hud(viewport[0], viewport[1], viewport[2], viewport[3]);
+    if (hudRect_.isValid() && m_viewSize.width() > 0.0 && m_viewSize.height() > 0.0) {
+        const qreal sx = viewport[2] / m_viewSize.width();
+        const qreal sy = viewport[3] / m_viewSize.height();
+        hud = QRect(viewport[0] + qRound(hudRect_.x() * sx),
+                    viewport[1] + qRound((m_viewSize.height() - hudRect_.y() - hudRect_.height()) * sy),
+                    qRound(hudRect_.width() * sx),
+                    qRound(hudRect_.height() * sy));
+    }
 
     //-----------Compass-------------
     compassRectPx_ = QRectF();
@@ -382,12 +406,12 @@ void GraphicsScene3dRenderer::drawObjects()
         constexpr float kCompassSizeFactor = 0.7f;
         const int compassSizePx = qRound(compassBase * renderScale() * kCompassSizeFactor);
 
-        int compassX = viewport[0];
-        int compassY = viewport[1];
+        int compassX = hud.x();
+        int compassY = hud.y();
         switch (compassPos_) {
-        case 1: compassX = viewport[0] + viewport[2] - compassSizePx;                                                       break;
-        case 3: compassX = viewport[0] + viewport[2] - compassSizePx; compassY = viewport[1] + viewport[3] - compassSizePx; break;
-        default:                                                                                                           break;
+        case 1: compassX = hud.x() + hud.width() - compassSizePx;                                                  break;
+        case 3: compassX = hud.x() + hud.width() - compassSizePx; compassY = hud.y() + hud.height() - compassSizePx; break;
+        default:                                                                                                  break;
         }
 
         // bottom-right compass shares the corner with the scale bar — lift it just above
@@ -406,7 +430,7 @@ void GraphicsScene3dRenderer::drawObjects()
     //-----------Scale bar-------------
     if (scaleBarVisible) {
         const QRect vportRect(viewport[0], viewport[1], viewport[2], viewport[3]);
-        drawScaleBar(vportRect, view);
+        drawScaleBar(vportRect, hud, view);
     }
 }
 
@@ -440,7 +464,24 @@ void GraphicsScene3dRenderer::drawCompass(int x, int y, int sizePx)
     }
 }
 
-void GraphicsScene3dRenderer::drawScaleBar(const QRect& vportRect, const QMatrix4x4& view)
+namespace {
+
+const QColor kScaleBarCasingColor(26, 28, 33);
+
+const QVector2D kScaleBarCasingOffsets[] = {
+    QVector2D( 1.000f,  0.000f),
+    QVector2D(-1.000f,  0.000f),
+    QVector2D( 0.000f,  1.000f),
+    QVector2D( 0.000f, -1.000f),
+    QVector2D( 0.707f,  0.707f),
+    QVector2D( 0.707f, -0.707f),
+    QVector2D(-0.707f,  0.707f),
+    QVector2D(-0.707f, -0.707f)
+};
+
+} // namespace
+
+void GraphicsScene3dRenderer::drawScaleBar(const QRect& vportRect, const QRect& anchorRect, const QMatrix4x4& view)
 {
     // fixed bottom-right map scale bar (independent of UI scale / DPI)
     const float sideMargin   = 16.0f;
@@ -448,9 +489,10 @@ void GraphicsScene3dRenderer::drawScaleBar(const QRect& vportRect, const QMatrix
     const float tickH        = 6.0f;
     const float labelGap     = 3.0f;
     const float maxBarPx     = 120.0f;
+    const float casingPx     = qMax(1.0f, std::round(static_cast<float>(renderScale())));
 
-    const float centerX = vportRect.x() + vportRect.width() - sideMargin - maxBarPx * 0.5f; // shifted center
-    const float barY    = vportRect.y() + bottomMargin; // line; ticks point up
+    const float centerX = anchorRect.x() + anchorRect.width() - sideMargin - maxBarPx * 0.5f; // shifted center
+    const float barY    = anchorRect.y() + bottomMargin; // line; ticks point up
 
     // ground (Z=0) meters per horizontal screen pixel at the bar — valid under tilt
     const QMatrix4x4 mv = view * m_model;
@@ -508,16 +550,25 @@ void GraphicsScene3dRenderer::drawScaleBar(const QRect& vportRect, const QMatrix
         auto ndc = [&](float px, float py) -> QVector2D {
             return QVector2D(px / halfW - 1.0f, py / halfH - 1.0f);
         };
-        QVector<QVector2D> lines = {
-            ndc(leftX,  barY),  ndc(rightX, barY),
-            ndc(leftX,  barY),  ndc(leftX,  barY + tickH),
-            ndc(rightX, barY),  ndc(rightX, barY + tickH)
+        auto barLines = [&](float dx, float dy) -> QVector<QVector2D> {
+            return {
+                ndc(leftX + dx,  barY + dy),  ndc(rightX + dx, barY + dy),
+                ndc(leftX + dx,  barY + dy),  ndc(leftX + dx,  barY + tickH + dy),
+                ndc(rightX + dx, barY + dy),  ndc(rightX + dx, barY + tickH + dy)
+            };
         };
         const int colorLoc = sp->uniformLocation("color");
-        sp->setUniformValue(colorLoc, DrawUtils::colorToVector4d(QColor(255, 255, 255)));
         sp->enableAttributeArray(0);
-        sp->setAttributeArray(0, lines.constData());
         glLineWidth(2.0f);
+        sp->setUniformValue(colorLoc, DrawUtils::colorToVector4d(kScaleBarCasingColor));
+        for (const auto& offset : kScaleBarCasingOffsets) {
+            const QVector<QVector2D> casing = barLines(offset.x() * casingPx, offset.y() * casingPx);
+            sp->setAttributeArray(0, casing.constData());
+            glDrawArrays(GL_LINES, 0, casing.size());
+        }
+        const QVector<QVector2D> lines = barLines(0.0f, 0.0f);
+        sp->setUniformValue(colorLoc, DrawUtils::colorToVector4d(QColor(255, 255, 255)));
+        sp->setAttributeArray(0, lines.constData());
         glDrawArrays(GL_LINES, 0, lines.size());
         glLineWidth(1.0f);
         sp->disableAttributeArray(0);
@@ -541,6 +592,10 @@ void GraphicsScene3dRenderer::drawScaleBar(const QRect& vportRect, const QMatrix
 
     QMatrix4x4 textProjection;
     textProjection.ortho(vportRect);
+    TextRenderer::instance().setColor(kScaleBarCasingColor);
+    for (const auto& offset : kScaleBarCasingOffsets) {
+        TextRenderer::instance().render(label, 1.0f, QVector2D(labelX, labelY) + offset * casingPx, false, this, textProjection, m_shaderProgramMap);
+    }
     TextRenderer::instance().setColor(QColor(255, 255, 255));
     TextRenderer::instance().render(label, 1.0f, QVector2D(labelX, labelY), false, this, textProjection, m_shaderProgramMap);
 }

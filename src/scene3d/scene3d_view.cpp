@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <QOpenGLFramebufferObject>
 #include <QQuickWindow>
+#include <QDateTime>
 #include <QVector3D>
 #include <QLineF>
 #include <QDebug>
@@ -29,6 +30,15 @@ extern Core core;
 namespace {
 constexpr float kVerticalScaleMin = 0.05f;
 constexpr float kVerticalScaleMax = 10.0f;
+constexpr float kMaxPitchDeg = 40.0f;
+constexpr int kFollowFrameMs = 16;
+constexpr qint64 kFollowNotifyMs = 100;
+constexpr qint64 kFollowStaleMs = 2000;
+constexpr float kFollowMaxSegmentS = 1.0f;
+constexpr float kFollowIntervalBlend = 0.25f;
+constexpr float kFollowSettleM = 0.01f;
+constexpr float kFollowSettleRad = 0.001f;
+constexpr float kNavigatorBoatFrameFraction = 0.6f;
 
 struct ZoomDistanceRange {
     float min;
@@ -81,6 +91,7 @@ constexpr qreal kWheelMaxSteps = 8.0;
 constexpr qreal kPinchScaleToSteps = 12.0;
 constexpr qreal kPinchMaxSteps = 2.0;
 constexpr qreal kPinchTiltSpeedBoost = 2.5;
+constexpr qreal kPinchPauseRotateDeg = 5.0;
 
 static bool resolvePerspectiveByGround(float distToGround, float edge, bool wasPerspective)
 {
@@ -97,7 +108,6 @@ static bool resolvePerspectiveByGround(float distToGround, float edge, bool wasP
 
 GraphicsScene3dView::GraphicsScene3dView() :
     QQuickFramebufferObject(),
-    m_camera(std::make_shared<Camera>(this)),
     m_axesThumbnailCamera(std::make_shared<Camera>()),
     m_rayCaster(std::make_shared<RayCaster>()),
     //isobathsView_(std::make_shared<IsobathsView>()),
@@ -108,6 +118,8 @@ GraphicsScene3dView::GraphicsScene3dView() :
     rulerTool_(std::make_shared<RulerTool>(this)),
     geoJsonLayer_(std::make_shared<GeoJsonLayer>(this)),
     geoJsonController_(new GeoJsonController(this)),
+    missionLayer_(std::make_shared<MissionLayer>(this)),
+    missionRunLayer_(std::make_shared<MissionLayer>(this)),
     boatTrack_(std::make_shared<BoatTrack>(this, this)),
     m_bottomTrack(std::make_shared<BottomTrack>(this, this)),
     m_polygonGroup(std::make_shared<PolygonGroup>()),
@@ -121,7 +133,7 @@ GraphicsScene3dView::GraphicsScene3dView() :
     qmlRootObject_(nullptr),
     switchedToBottomTrackVertexComboSelectionMode_(false),
     needToResetStartPos_(false),
-    lastCameraDist_(m_camera->distForMapView()),
+    lastCameraDist_(0.0f),
     trackLastData_(false),
     gridVisibility_(true),
     useAngleLocation_(false),
@@ -146,6 +158,10 @@ GraphicsScene3dView::GraphicsScene3dView() :
     isUpdateMosaic_(false),
     isUpdateSurface_(false)
 {
+    m_camera = std::make_shared<Camera>(this);
+    lastCameraDist_ = m_camera->distForMapView();
+    refreshSceneContentVisible();
+
     setObjectName("GraphicsScene3dView");
     setMirrorVertically(true);
     setAcceptedMouseButtons(Qt::AllButtons);
@@ -204,6 +220,7 @@ GraphicsScene3dView::GraphicsScene3dView() :
                 LLARef ref(lla);
                 m_camera->datasetLlaRef_ = ref;
                 m_camera->viewLlaRef_ = ref;
+                refreshSceneContentVisible();
                 qDebug() << "[GeoJSON] set view/dataset LLARef to" << lla.latitude << lla.longitude;
                 break;
             }
@@ -215,6 +232,10 @@ GraphicsScene3dView::GraphicsScene3dView() :
     });
 
     geoJsonLayer_->setVisible(false);
+    missionController_ = new MissionController(this, missionLayer_.get(), this);
+    QObject::connect(missionLayer_.get(), &MissionLayer::changed, this, &QQuickFramebufferObject::update);
+    missionRunController_ = new MissionRunController(this, missionRunLayer_.get(), this);
+    QObject::connect(missionRunLayer_.get(), &MissionLayer::changed, this, &QQuickFramebufferObject::update);
     QObject::connect(boatTrack_.get(), &BoatTrack::changed, this, &QQuickFramebufferObject::update);
     QObject::connect(m_bottomTrack.get(), &BottomTrack::changed, this, &QQuickFramebufferObject::update);
     QObject::connect(m_polygonGroup.get(), &PolygonGroup::changed, this, &QQuickFramebufferObject::update);
@@ -249,6 +270,16 @@ GraphicsScene3dView::GraphicsScene3dView() :
     wheelZoomTimer_->setTimerType(Qt::PreciseTimer);
     QObject::connect(wheelZoomTimer_, &QTimer::timeout, this, [this]() { stepWheelZoom(); });
 
+    keyNudgeTimer_ = new QTimer(this);
+    keyNudgeTimer_->setInterval(16);
+    keyNudgeTimer_->setTimerType(Qt::PreciseTimer);
+    QObject::connect(keyNudgeTimer_, &QTimer::timeout, this, [this]() { stepKeyNudge(); });
+
+    followFrameTimer_ = new QTimer(this);
+    followFrameTimer_->setInterval(kFollowFrameMs);
+    followFrameTimer_->setTimerType(Qt::PreciseTimer);
+    QObject::connect(followFrameTimer_, &QTimer::timeout, this, [this]() { stepFollow(); });
+
     followTickTimer_ = new QTimer(this);
     followTickTimer_->setInterval(250);
     QObject::connect(followTickTimer_, &QTimer::timeout, this, [this]() { emit followReturnStateChanged(); });
@@ -258,7 +289,7 @@ GraphicsScene3dView::GraphicsScene3dView() :
     positionsLiveTimer_->setInterval(3000);
     QObject::connect(positionsLiveTimer_, &QTimer::timeout, this, [this]() {
         positionsLive_ = false;
-        if (followSuspended_) {
+        if (followSuspended_ && !contactFollowPending_) {
             cancelFollowReturn();
         }
     });
@@ -589,6 +620,7 @@ void GraphicsScene3dView::mousePressTrigger(Qt::MouseButtons mouseButton, qreal 
     clearComboSelectionRect();
     cancelCameraPoseAnim();
     cancelWheelZoom();
+    cancelKeyNudge();
 
     compassPressed_ = false;
     if (compass_ && mouseButton.testFlag(Qt::MouseButton::LeftButton) && !compassRect_.isEmpty()) {
@@ -600,7 +632,21 @@ void GraphicsScene3dView::mousePressTrigger(Qt::MouseButtons mouseButton, qreal 
         compassPressed_ = (radius > 0.0 && (dx * dx + dy * dy) <= radius * radius);
     }
 
-    if (geoJsonEnabled_) {
+    if (missionEditorActive_) {
+        if (mouseButton == Qt::MouseButton::RightButton) {
+            QQuickFramebufferObject::update();
+            return;
+        }
+        if (mouseButton.testFlag(Qt::MouseButton::LeftButton) && missionController_->onPress(x, y)) {
+            missionBlockCameraMove_ = true;
+            QQuickFramebufferObject::update();
+            return;
+        }
+    }
+
+    const bool goToArmed = missionRunController_->goToArmed();
+
+    if (geoJsonEnabled_ && !goToArmed) {
         if (mouseButton == Qt::MouseButton::RightButton) {
             // right-click menu is handled in QML
             QQuickFramebufferObject::update();
@@ -622,7 +668,7 @@ void GraphicsScene3dView::mousePressTrigger(Qt::MouseButtons mouseButton, qreal 
                     return;
                 }
                 geoJsonDragging_ = true;
-                geoJsonDragFeatureId_ = fid;
+                geoJsonDragFeatureId_ = std::move(fid);
                 geoJsonDragVertexIndex_ = vid;
                 geoJsonDragPlaneZ_ = world.z();
                 geoJsonRenderDirty_ = true;
@@ -645,7 +691,7 @@ void GraphicsScene3dView::mousePressTrigger(Qt::MouseButtons mouseButton, qreal 
                 if (geoJsonController_->insertVertex(segFid, insertIndex, sceneToGeojson(midWorld), &newIndex)) {
                     geoJsonController_->selectVertex(segFid, newIndex);
                     geoJsonDragging_ = true;
-                    geoJsonDragFeatureId_ = segFid;
+                    geoJsonDragFeatureId_ = std::move(segFid);
                     geoJsonDragVertexIndex_ = newIndex;
                     geoJsonDragPlaneZ_ = midWorld.z();
                     geoJsonRenderDirty_ = true;
@@ -674,7 +720,7 @@ void GraphicsScene3dView::mousePressTrigger(Qt::MouseButtons mouseButton, qreal 
         }
     }
 
-    if (mouseButton == Qt::MouseButton::RightButton) {
+    if (mouseButton == Qt::MouseButton::RightButton && !goToArmed && !contactPlacementArmed_) {
         switchToBottomTrackVertexComboSelectionMode(x, y);
     }
 
@@ -719,7 +765,24 @@ void GraphicsScene3dView::mouseMoveTrigger(Qt::MouseButtons mouseButton, qreal x
     m_ray.setOrigin(toOrig);
     m_ray.setDirection(toDir);
 
-    if (geoJsonEnabled_) {
+    if (missionEditorActive_) {
+        if (missionController_->dragging() && mouseButton.testFlag(Qt::LeftButton)) {
+            QVector3D p;
+            if (tryProjectScreenToPlane(x, y, 0.0f, p)) {
+                missionController_->onDrag(p);
+            }
+            m_lastMousePos = { x, y };
+            QQuickFramebufferObject::update();
+            return;
+        }
+        if (missionBlockCameraMove_ && mouseButton.testFlag(Qt::LeftButton)) {
+            m_lastMousePos = { x, y };
+            QQuickFramebufferObject::update();
+            return;
+        }
+    }
+
+    if (geoJsonEnabled_ && !missionRunController_->goToArmed()) {
         if (geoJsonDragging_ && mouseButton.testFlag(Qt::LeftButton)) {
             const auto movedWorld = calculateIntersectionPoint(toOrig, toDir, geoJsonDragPlaneZ_);
             geoJsonController_->updateVertex(geoJsonDragFeatureId_, geoJsonDragVertexIndex_, sceneToGeojson(movedWorld));
@@ -763,7 +826,8 @@ void GraphicsScene3dView::mouseMoveTrigger(Qt::MouseButtons mouseButton, qreal x
 #else
         if (mouseButton.testFlag(Qt::LeftButton) && (keyboardKey == Qt::Key_Control)) {
             if (m_camera->getIsPerspective() && !isNorth_) {
-                m_camera->rotate(QVector2D(m_lastMousePos), QVector2D(x, y));
+                const qreal rotY = missionEditorActive_ ? m_lastMousePos.y() : y;
+                m_camera->rotate(QVector2D(m_lastMousePos), QVector2D(x, rotY));
                 m_axesThumbnailCamera->setRotAngle(m_camera->getRotAngle());
                 m_startMousePos = { x, y };
                 cameraWasMoved = true;
@@ -805,6 +869,32 @@ void GraphicsScene3dView::mouseReleaseTrigger(Qt::MouseButtons mouseButton, qrea
     clearComboSelectionRect();
 
     m_lastMousePos = { x, y };
+
+    if (missionEditorActive_) {
+        if (mouseButton.testFlag(Qt::LeftButton)) {
+            const bool blocked = missionBlockCameraMove_;
+            missionBlockCameraMove_ = false;
+            QVector3D p;
+            const bool hasPoint = tryProjectScreenToPlane(x, y, 0.0f, p);
+            missionController_->onRelease(p, hasPoint, wasMoved_ || blocked);
+        }
+        switchedToBottomTrackVertexComboSelectionMode_ = false;
+        wasMoved_ = false;
+        wasMovedMouseButton_ = Qt::MouseButton::NoButton;
+        QQuickFramebufferObject::update();
+        return;
+    }
+
+    if (missionRunController_->goToArmed()) {
+        if (!wasMoved_ && mouseButton.testFlag(Qt::LeftButton)) {
+            missionRunController_->onGoToTap(x, y);
+        }
+        switchedToBottomTrackVertexComboSelectionMode_ = false;
+        wasMoved_ = false;
+        wasMovedMouseButton_ = Qt::MouseButton::NoButton;
+        QQuickFramebufferObject::update();
+        return;
+    }
 
     if (geoJsonEnabled_) {
         if (mouseButton.testFlag(Qt::LeftButton)) {
@@ -878,6 +968,24 @@ void GraphicsScene3dView::mouseReleaseTrigger(Qt::MouseButtons mouseButton, qrea
         return;
     }
 
+    if (contactPlacementArmed_) {
+        if (!wasMoved_ && mouseButton.testFlag(Qt::LeftButton)) {
+            placeContactAt(x, y);
+        }
+
+        switchedToBottomTrackVertexComboSelectionMode_ = false;
+        wasMoved_ = false;
+        wasMovedMouseButton_ = Qt::MouseButton::NoButton;
+        return;
+    }
+
+    if (!wasMoved_ && !switchedToBottomTrackVertexComboSelectionMode_ && mouseButton.testFlag(Qt::LeftButton)
+        && missionRunController_->onTap(x, y)) {
+        wasMovedMouseButton_ = Qt::MouseButton::NoButton;
+        QQuickFramebufferObject::update();
+        return;
+    }
+
     if (switchedToBottomTrackVertexComboSelectionMode_) {
         m_mode = lastMode_;
         m_bottomTrack->mouseReleaseEvent(mouseButton, x, y);
@@ -920,6 +1028,8 @@ void GraphicsScene3dView::cancelPointerInteraction()
 
     geoJsonBlockCameraMove_ = false;
     geoJsonIgnoreNextLeftRelease_ = false;
+    missionBlockCameraMove_ = false;
+    missionController_->onPointerCanceled();
     ruler_->onPointerCanceled();
 
     QQuickFramebufferObject::update();
@@ -940,6 +1050,7 @@ void GraphicsScene3dView::mouseWheelTrigger(Qt::MouseButtons mouseButton, qreal 
 
     if (keyboardKey == Qt::Key_Control) {
         cancelWheelZoom();
+        cancelKeyNudge();
         cancelVScaleAnim();
         float tempVerticalScale = m_verticalScale;
         angleDelta.y() > 0.0f ? tempVerticalScale += 0.3f : tempVerticalScale -= 0.3f;
@@ -947,7 +1058,7 @@ void GraphicsScene3dView::mouseWheelTrigger(Qt::MouseButtons mouseButton, qreal 
     }
     else if (keyboardKey == Qt::Key_Shift) {
         cancelWheelZoom();
-        if (!isNorth_) {
+        if (!isNorth_ && !missionEditorActive_) {
             angleDelta.y() > 0.0f ? shiftCameraZAxis(5) : shiftCameraZAxis(-5);
             cameraWasMoved = true;
         }
@@ -972,6 +1083,7 @@ void GraphicsScene3dView::pinchTrigger(const QPointF& prevCenter, const QPointF&
 {
     cancelCameraPoseAnim();
     cancelWheelZoom();
+    cancelKeyNudge();
 
     const qreal dx = currCenter.x() - prevCenter.x();
     const qreal dy = currCenter.y() - prevCenter.y();
@@ -984,9 +1096,14 @@ void GraphicsScene3dView::pinchTrigger(const QPointF& prevCenter, const QPointF&
         pinchPanZoomWeight_ = 1.0;
         pinchTiltWeight_ = 0.0;
         pinchRotateWeight_ = 0.0;
+        pinchPanAccumPx_ = QPointF();
+        pinchTiltAccumPx_ = 0.0;
+        pinchRotateAccumDeg_ = 0.0;
     }
 
-    const bool canRotateOrTilt = !isNorth_ && m_camera->getIsPerspective();
+    const bool canRotate = !isNorth_ && m_camera->getIsPerspective();
+    const bool canTilt = canRotate && !missionEditorActive_;
+    const bool canRotateOrTilt = canRotate || canTilt;
     const qreal absDx = std::fabs(dx);
     const qreal absDy = std::fabs(dy);
 
@@ -998,8 +1115,10 @@ void GraphicsScene3dView::pinchTrigger(const QPointF& prevCenter, const QPointF&
 
     qreal tiltEvidence = 0.0;
     qreal rotateEvidence = 0.0;
-    if (canRotateOrTilt) {
+    if (canTilt) {
         tiltEvidence = normDy * verticalDominance * (1.0 - normScale) * (1.0 - normAngle);
+    }
+    if (canRotate) {
         rotateEvidence = normAngle * (1.0 - normScale * 0.5);
     }
 
@@ -1046,6 +1165,7 @@ void GraphicsScene3dView::pinchTrigger(const QPointF& prevCenter, const QPointF&
             const QVector2D blendedTo = fromVec + (toVec - fromVec) * static_cast<float>(panWeight);
             m_camera->m_lookAtSave = m_camera->m_lookAt;
             m_camera->move(fromVec, blendedTo);
+            pinchPanAccumPx_ += QPointF(dx, dy) * panWeight;
         }
     }
 
@@ -1057,17 +1177,25 @@ void GraphicsScene3dView::pinchTrigger(const QPointF& prevCenter, const QPointF&
     }
 
     bool updateAxesRotation = false;
-    if (canRotateOrTilt && tiltWeight > 0.08 && absDy > 0.2) {
+    if (canTilt && tiltWeight > 0.08 && absDy > 0.2) {
         const QPointF tiltCenter(currCenter.x(), prevCenter.y() + dy * tiltWeight * kPinchTiltSpeedBoost);
         m_camera->rotate(prevCenter, tiltCenter, 0.0, height());
+        pinchTiltAccumPx_ += dy * tiltWeight;
         updateAxesRotation = true;
     }
-    if (canRotateOrTilt && rotateWeight > 0.08 && absAngle > 0.05) {
+    if (canRotate && rotateWeight > 0.08 && absAngle > 0.05) {
         m_camera->rotate(currCenter, currCenter, -angleDelta * rotateWeight, height());
+        pinchRotateAccumDeg_ += angleDelta * rotateWeight;
         updateAxesRotation = true;
     }
     if (updateAxesRotation) {
         m_axesThumbnailCamera->setRotAngle(m_camera->getRotAngle());
+    }
+
+    if (std::hypot(pinchPanAccumPx_.x(), pinchPanAccumPx_.y()) > mouseThreshold_
+        || std::fabs(pinchTiltAccumPx_) > mouseThreshold_
+        || std::fabs(pinchRotateAccumDeg_) > kPinchPauseRotateDeg) {
+        notifyManualCameraInteraction();
     }
 
     pinchGestureTimer_.restart();
@@ -1080,6 +1208,11 @@ void GraphicsScene3dView::pinchTrigger(const QPointF& prevCenter, const QPointF&
 
 bool GraphicsScene3dView::keyPressTrigger(Qt::Key key)
 {
+    if (missionEditorActive_ && missionController_->onKey(key)) {
+        QQuickFramebufferObject::update();
+        return true;
+    }
+
     if (geoJsonEnabled_) {
         if (key == Qt::Key_Delete || key == Qt::Key_Backspace) {
             geojsonDeleteSelectedFeature();
@@ -1108,29 +1241,35 @@ void GraphicsScene3dView::zoomStepTrigger(qreal delta)
         return;
     }
 
-    const QPointF anchor(width() * 0.5, height() * 0.5);
-    zoomAroundScreenAnchor(delta * 0.3f, anchor);
-    updatePlaneGrid();
-    QQuickFramebufferObject::update();
-    onCameraMoved();
+    cancelCameraPoseAnim();
+    queueWheelZoom(delta * 0.3, QPointF(width() * 0.5, height() * 0.5));
 }
 void GraphicsScene3dView::panStepTrigger(qreal dx, qreal dy)
 {
-    if (!m_camera) {
+    if (!m_camera || !std::isfinite(dx) || !std::isfinite(dy)) {
         return;
     }
 
-    const float dist = std::max(1.0f, static_cast<float>(m_camera->distForMapView()));
-    const float step = std::max(5.0f, dist * 0.12f);
+    cancelCameraPoseAnim();
 
-    m_camera->m_lookAt.setX(m_camera->m_lookAt.x() + static_cast<float>(dx * 0.2f) * step);
-    m_camera->m_lookAt.setY(m_camera->m_lookAt.y() + static_cast<float>(dy * 0.2f) * step);
-    m_camera->updateViewMatrix();
+    if (keyPanResidual_.x() * dx < 0.0) {
+        keyPanResidual_.setX(0.0);
+    }
+    if (keyPanResidual_.y() * dy < 0.0) {
+        keyPanResidual_.setY(0.0);
+    }
+    if (qFuzzyIsNull(keyPanResidual_.x())) {
+        keyPanXSmoother_.reset();
+    }
+    if (qFuzzyIsNull(keyPanResidual_.y())) {
+        keyPanYSmoother_.reset();
+    }
+    keyPanResidual_ += QPointF(dx, dy);
 
     notifyManualCameraInteraction();
-    updatePlaneGrid();
-    QQuickFramebufferObject::update();
-    onCameraMoved();
+    if (!keyNudgeTimer_->isActive()) {
+        keyNudgeTimer_->start();
+    }
 }
 void GraphicsScene3dView::zStepTrigger(qreal delta)
 {
@@ -1139,13 +1278,27 @@ void GraphicsScene3dView::zStepTrigger(qreal delta)
     }
 
     cancelVScaleAnim();
-    setVerticalScale(m_verticalScale + static_cast<float>(delta * 0.3f));
+
+    const qreal step = delta * 0.3;
+    if (keyVScaleResidual_ * step < 0.0) {
+        keyVScaleResidual_ = 0.0;
+    }
+    if (qFuzzyIsNull(keyVScaleResidual_)) {
+        keyVScaleSmoother_.reset();
+    }
+    keyVScaleResidual_ += step;
+
+    if (!keyNudgeTimer_->isActive()) {
+        keyNudgeTimer_->start();
+    }
 }
 void GraphicsScene3dView::resetCameraAngleTrigger()
 {
     if (!m_camera || !m_axesThumbnailCamera) {
         return;
     }
+
+    cancelKeyNudge();
 
     m_camera->resetRotationAngle();
     m_axesThumbnailCamera->resetRotationAngle();
@@ -1171,6 +1324,135 @@ QObject* GraphicsScene3dView::ruler() const
 void GraphicsScene3dView::setRulerEnabled(bool enabled)
 {
     ruler_->setEnabled(enabled);
+}
+
+void GraphicsScene3dView::setContactPlacementArmed(bool armed)
+{
+    if (contactPlacementArmed_ == armed) {
+        return;
+    }
+
+    contactPlacementArmed_ = armed;
+    if (!armed && contacts_) {
+        contacts_->cancelPlacement();
+    }
+
+    if (armed) {
+        holdFollowForContact();
+    }
+    else {
+        releaseFollowAfterContact();
+    }
+
+    QQuickFramebufferObject::update();
+}
+
+void GraphicsScene3dView::holdFollowForContact()
+{
+    if (!trackLastData_) {
+        return;
+    }
+
+    const bool wasPending = followReturnPending();
+
+    animator_.cancel(ChFollow);
+    stopFollowTick();
+    followResumeTimer_->stop();
+    followTickTimer_->stop();
+
+    followSuspended_ = true;
+    contactFollowPending_ = true;
+    if (wasPending) {
+        emit followReturnStateChanged();
+    }
+}
+
+void GraphicsScene3dView::releaseFollowAfterContact()
+{
+    if (!contactFollowPending_) {
+        return;
+    }
+
+    if (!followSuspended_ || !trackLastData_) {
+        contactFollowPending_ = false;
+        return;
+    }
+
+    if (!positionsLive_) {
+        return;
+    }
+
+    contactFollowPending_ = false;
+    followResumeTimer_->start();
+    if (!followTickTimer_->isActive()) {
+        followTickTimer_->start();
+    }
+    emit followReturnStateChanged();
+}
+
+bool GraphicsScene3dView::placeContactAt(qreal x, qreal y)
+{
+    if (!contacts_ || !datasetPtr_ || !m_camera) {
+        return false;
+    }
+
+    const QRect viewport = boundingRect().toRect();
+    const auto rayOrig = QVector3D(x, height() - y, -1.0f).unproject(m_camera->m_view * m_model, m_projection, viewport);
+    const auto rayEnd = QVector3D(x, height() - y, 1.0f).unproject(m_camera->m_view * m_model, m_projection, viewport);
+    Ray ray;
+    ray.setOrigin(rayOrig);
+    ray.setDirection((rayEnd - rayOrig).normalized());
+
+    int epochIndx = -1;
+    float depth = 0.0f;
+    QVector3D fallback;
+    bool haveFallback = false;
+
+    if (m_bottomTrack && !m_bottomTrack->cdata().isEmpty()) {
+        const auto hits = ray.hitObject(m_bottomTrack, Ray::HittingMode::Vertex);
+        if (!hits.isEmpty()) {
+            epochIndx = m_bottomTrack->vertex2Epoch_.value(hits.first().indices().first, -1);
+            fallback = hits.first().worldIntersection();
+            haveFallback = true;
+            if (std::isfinite(fallback.z()) && fallback.z() < 0.0f) {
+                depth = -fallback.z();
+            }
+        }
+    }
+
+    if (epochIndx < 0 && boatTrack_ && !boatTrack_->cdata().isEmpty()) {
+        const auto hits = ray.hitObject(boatTrack_, Ray::HittingMode::Vertex);
+        if (!hits.isEmpty()) {
+            epochIndx = hits.first().indices().first;
+            fallback = hits.first().worldIntersection();
+            haveFallback = true;
+        }
+    }
+
+    auto* epoch = datasetPtr_->fromIndex(epochIndx);
+    if (!epoch) {
+        return false;
+    }
+
+    if (depth <= 0.0f) {
+        const double bottomDepth = epoch->distProccesing();
+        depth = std::isfinite(bottomDepth) ? static_cast<float>(bottomDepth) : 0.0f;
+    }
+
+    QVector3D ned;
+    if (!tryProjectScreenToPlane(x, y, -depth, ned)) {
+        if (!haveFallback) {
+            return false;
+        }
+        ned = fallback;
+    }
+    ned.setZ(-depth);
+
+    const GeoJsonCoord geo = sceneToGeojson(ned);
+    contacts_->beginPlacement(epochIndx, ned, depth, geo.lat, geo.lon, x, y);
+    QQuickFramebufferObject::update();
+
+    return true;
 }
 
 void GraphicsScene3dView::setGeoJsonEnabled(bool enabled)
@@ -1287,7 +1569,7 @@ void GraphicsScene3dView::setTrackLastData(bool state)
 
 void GraphicsScene3dView::flyToLastPosition()
 {
-    if (!trackLastData_) {
+    if (!trackLastData_ || missionEditorActive_) {
         return;
     }
 
@@ -1317,6 +1599,18 @@ void GraphicsScene3dView::setNavigatorViewLocation(bool state)
     navigatorViewLocation_ = state;
 
     QQuickFramebufferObject::update();
+}
+
+void GraphicsScene3dView::setSmoothFollow(bool state)
+{
+    if (smoothFollow_ == state) {
+        return;
+    }
+
+    smoothFollow_ = state;
+    if (!smoothFollow_) {
+        stopFollowTick();
+    }
 }
 
 void GraphicsScene3dView::setCompassState(bool state)
@@ -1353,6 +1647,26 @@ void GraphicsScene3dView::setUsblLayerVisible(bool state)
     // the layer must not be a reason to forget where a beacon has been.
     if (usblLayerController_) {
         usblLayerController_->setEnabled(state);
+    }
+
+    QQuickFramebufferObject::update();
+}
+
+void GraphicsScene3dView::setUsblBeaconTrackDots(bool state)
+{
+    if (usblLayer_) {
+        usblLayer_->setBeaconTrackStyle(state ? UsblLayer::TrackStyle::Dots
+                                              : UsblLayer::TrackStyle::Line);
+    }
+
+    QQuickFramebufferObject::update();
+}
+
+void GraphicsScene3dView::setUsblHeadTrackDots(bool state)
+{
+    if (usblLayer_) {
+        usblLayer_->setHeadTrackStyle(state ? UsblLayer::TrackStyle::Dots
+                                            : UsblLayer::TrackStyle::Line);
     }
 
     QQuickFramebufferObject::update();
@@ -1414,6 +1728,18 @@ bool GraphicsScene3dView::followReturnPending() const
     return followSuspended_ && positionsLive_ && followResumeTimer_ && followResumeTimer_->isActive();
 }
 
+int GraphicsScene3dView::followReturnRemainingMs() const
+{
+    return followReturnPending() ? followResumeTimer_->remainingTime() : 0;
+}
+
+double GraphicsScene3dView::followReturnDeadlineMs() const
+{
+    return followReturnPending()
+        ? static_cast<double>(QDateTime::currentMSecsSinceEpoch() + followResumeTimer_->remainingTime())
+        : 0.0;
+}
+
 int GraphicsScene3dView::followReturnSeconds() const
 {
     if (!followReturnPending()) {
@@ -1433,34 +1759,36 @@ void GraphicsScene3dView::returnToBoatNow()
 
 void GraphicsScene3dView::notifyManualCameraInteraction()
 {
-    if (!trackLastData_ || !positionsLive_) {
+    stopFollowTick();
+
+    if (!trackLastData_ || !positionsLive_ || missionEditorActive_) {
         return;
     }
-
-    const bool wasPending = followReturnPending();
 
     animator_.cancel(ChFollow);
 
     followSuspended_ = true;
+    if (contactPlacementArmed_) {
+        return;
+    }
     followResumeTimer_->start();
     if (!followTickTimer_->isActive()) {
         followTickTimer_->start();
     }
 
-    if (!wasPending) {
-        emit followReturnStateChanged();
-    }
+    emit followReturnStateChanged();
 }
 
 void GraphicsScene3dView::beginFollowReturn()
 {
-    if (!followSuspended_ || !trackLastData_) {
+    if (!followSuspended_ || !trackLastData_ || missionEditorActive_) {
         return;
     }
 
     followTickTimer_->stop();
 
     animator_.cancel(ChFollow);
+    stopFollowTick();
 
     if (!m_camera || !datasetPtr_ || !datasetPtr_->isValidBoatCoordinate()) { // no valid boat fix — nothing to fly to
         followSuspended_ = false;
@@ -1490,7 +1818,7 @@ void GraphicsScene3dView::beginFollowReturn()
     targetDist = std::min(targetDist, perspectiveEdge_ * 0.9f);
 
     const float targetRotX = startRot.x();
-    const float targetRotY = navigatorViewLocation_ ? qDegreesToRadians(30.0f) : startRot.y();
+    const float targetRotY = navigatorViewLocation_ ? qDegreesToRadians(kMaxPitchDeg) : startRot.y();
 
     emit followReturnStateChanged();
 
@@ -1507,15 +1835,7 @@ void GraphicsScene3dView::beginFollowReturn()
         QVector3D target(ned.n, ned.e, 1.0f);
 
         if (navigatorViewLocation_) {
-            const float yawRadForDir = -m_camera->m_rotAngle.x();
-            QVector3D forwardXY(std::cos(yawRadForDir), std::sin(yawRadForDir), 0.0f);
-            if (!forwardXY.isNull()) {
-                forwardXY.normalize();
-            }
-            const float dist = std::max(1.0f, static_cast<float>(m_camera->distForMapView())) * 0.7f;
-            float offset = std::max(10.0f, dist * 0.30f);
-            offset = std::min(offset, dist * 0.85f);
-            target += forwardXY * offset;
+            target += navigatorLeadOffset();
         }
 
         const float t = static_cast<float>(value);
@@ -1554,7 +1874,9 @@ void GraphicsScene3dView::cancelFollowReturn()
         followTickTimer_->stop();
     }
     animator_.cancel(ChFollow);
+    stopFollowTick();
 
+    contactFollowPending_ = false;
     const bool wasSuspended = followSuspended_;
     followSuspended_ = false;
     if (wasSuspended) {
@@ -1800,12 +2122,40 @@ void GraphicsScene3dView::setSyncEpochIndex(int epochIndex)
 
     syncEpochIndex_ = epochIndex;
 
+    if (usblLayerController_) {
+        usblLayerController_->setSyncEpochIndex(syncEpochIndex_);
+    }
+
+    emit syncEpochIndexChanged();
+
     if (!syncLoupeUiAllowed_ && !syncLoupeZoomAdjusting_) {
         return;
     }
 
     refreshSyncLoupePreview();
     emit syncLoupeStateChanged();
+}
+
+int GraphicsScene3dView::syncEpochIndex() const
+{
+    return syncEpochIndex_;
+}
+
+void GraphicsScene3dView::clearEpochSync()
+{
+    if (m_bottomTrack) {
+        m_bottomTrack->clearVertexHighlight();
+    }
+
+    if (boatTrack_) {
+        boatTrack_->clearSelectedEpoch();
+    }
+    else {
+        setSyncEpochIndex(-1);
+    }
+
+    core.clearEpochCursors();
+    QQuickFramebufferObject::update();
 }
 
 void GraphicsScene3dView::setEpochSyncEnabled(bool state)
@@ -1837,11 +2187,7 @@ void GraphicsScene3dView::updateForceSingleZoomAutoState()
         }
         return;
     }
-#ifdef SEPARATE_READING
-    const bool active = isOpeningFile_;
-#else
     const bool active = datasetState_ == static_cast<int>(Dataset::DatasetState::kConnection);
-#endif
     if (forceSingleZoomAutoActive_ == active) {
         return;
     }
@@ -1974,6 +2320,13 @@ void GraphicsScene3dView::updateProjection()
             currProj.ortho(-orthV * aspectRatio, orthV * aspectRatio, -orthV, orthV, orthV * nearPlaneOrthoCoeff_, orthV * farPlaneOrthoCoeff_);
         }
 
+        const QPointF shift = missionProjectionShift();
+        if (!shift.isNull()) {
+            QMatrix4x4 shiftMatrix;
+            shiftMatrix.translate(static_cast<float>(shift.x()), static_cast<float>(shift.y()), 0.0f);
+            currProj = shiftMatrix * currProj;
+        }
+
         m_projection = currProj;
     }
 }
@@ -1991,6 +2344,7 @@ void GraphicsScene3dView::forceUpdateDatasetLlaRef()
     }
 
     m_camera->viewLlaRef_ = m_camera->datasetLlaRef_;
+    refreshSceneContentVisible();
 
     QQuickFramebufferObject::update();
 }
@@ -2043,6 +2397,194 @@ bool GraphicsScene3dView::geoJsonEnabled() const
 QObject* GraphicsScene3dView::geoJsonController() const
 {
     return geoJsonController_;
+}
+
+QObject* GraphicsScene3dView::missionController() const
+{
+    return missionController_;
+}
+
+QObject* GraphicsScene3dView::missionRunController() const
+{
+    return missionRunController_;
+}
+
+void GraphicsScene3dView::setMissionPlan(mission::MissionPlanController* plan)
+{
+    missionController_->setPlan(plan);
+}
+
+void GraphicsScene3dView::setMissionRun(mission::MissionRunTracker* tracker)
+{
+    missionRunController_->setTracker(tracker);
+}
+
+void GraphicsScene3dView::setGoToPlacementArmed(bool armed)
+{
+    missionRunController_->setGoToArmed(armed);
+}
+
+void GraphicsScene3dView::setMissionEditorActive(bool active)
+{
+    if (missionEditorActive_ == active) {
+        return;
+    }
+    missionEditorActive_ = active;
+    missionBlockCameraMove_ = false;
+    missionRunController_->setEditorActive(active);
+
+    cancelCameraPoseAnim();
+    animator_.cancel(ChHeading);
+    cancelVScaleAnim();
+    cancelWheelZoom();
+    cancelKeyNudge();
+    cancelFollowReturn();
+
+    missionSafeArea_ = QRectF();
+    missionRefitOnSafeArea_ = active;
+    emit missionSafeAreaChanged();
+
+    if (active) {
+        missionSavedRotAngle_ = m_camera->getRotAngle();
+        missionSavedDist_ = m_camera->m_distToFocusPoint;
+        missionSavedLookAt_ = m_camera->m_lookAt;
+
+        m_camera->resetZAxis();
+        updateProjection();
+        missionController_->setEditing(true);
+
+        QVector3D minB;
+        QVector3D maxB;
+        if (missionController_->sceneBounds(minB, maxB)) {
+            missionFitInView();
+        } else {
+            resetHeadingToNorth();
+        }
+    } else {
+        missionController_->setEditing(false);
+        m_camera->setRotAngle(missionSavedRotAngle_);
+        m_axesThumbnailCamera->setRotAngle(missionSavedRotAngle_);
+        m_camera->setDistance(missionSavedDist_);
+        m_camera->focusOnPosition(missionSavedLookAt_);
+        updateProjection();
+    }
+
+    dataZoomIndx_ = -1;
+    updatePlaneGrid();
+    updateMapView();
+    refreshSceneContentVisible();
+    QQuickFramebufferObject::update();
+    onCameraMoved();
+
+    if (!active && positionsLive_) {
+        flyToLastPosition();
+    }
+}
+
+void GraphicsScene3dView::setMissionSafeArea(const QRectF& rect)
+{
+    if (missionSafeArea_ == rect) {
+        return;
+    }
+    missionSafeArea_ = rect;
+    emit missionSafeAreaChanged();
+    if (!missionEditorActive_) {
+        return;
+    }
+    updateProjection();
+    QQuickFramebufferObject::update();
+    onCameraMoved();
+    if (missionRefitOnSafeArea_ && rect.isValid()) {
+        missionRefitOnSafeArea_ = false;
+        missionFitInView();
+    }
+}
+
+QPointF GraphicsScene3dView::missionProjectionShift() const
+{
+    if (!missionEditorActive_) {
+        return {};
+    }
+    const QRectF visible = missionVisibleRect();
+    const qreal w = std::max<qreal>(1.0, width());
+    const qreal h = std::max<qreal>(1.0, height());
+    return { 2.0 * (visible.center().x() - w * 0.5) / w, -2.0 * (visible.center().y() - h * 0.5) / h };
+}
+
+QRectF GraphicsScene3dView::missionVisibleRect() const
+{
+    const QRectF full(0.0, 0.0, width(), height());
+    if (!missionEditorActive_ || !missionSafeArea_.isValid()) {
+        return full;
+    }
+    const QRectF clipped = missionSafeArea_.intersected(full);
+    return (clipped.width() >= 1.0 && clipped.height() >= 1.0) ? clipped : full;
+}
+
+void GraphicsScene3dView::missionFitInView()
+{
+    QVector3D minB;
+    QVector3D maxB;
+    if (!missionController_->sceneBounds(minB, maxB)) {
+        return;
+    }
+    missionFocusBounds(minB, maxB);
+}
+
+void GraphicsScene3dView::missionFocusBounds(const QVector3D& minB, const QVector3D& maxB)
+{
+    const QVector3D center = (minB + maxB) * 0.5f;
+    const float extent = std::max(maxB.x() - minB.x(), maxB.y() - minB.y());
+    constexpr float kMinFitDistance = 250.0f;
+    constexpr float kDegenerateExtent = 50.0f;
+
+    cancelCameraPoseAnim();
+    cancelWheelZoom();
+    cancelKeyNudge();
+
+    const QVector2D startRot = m_camera->getRotAngle();
+    const float twoPi = 2.0f * static_cast<float>(M_PI);
+    const float targetRotX = twoPi * std::round(startRot.x() / twoPi);
+    const float startDist = static_cast<float>(m_camera->m_distToFocusPoint);
+    const QVector3D startLookAt = m_camera->m_lookAt;
+    float fitScale = 1.0f;
+    const QRectF visible = missionVisibleRect();
+    if (visible != QRectF(0.0, 0.0, width(), height())) {
+        fitScale = static_cast<float>(height() / std::max<qreal>(1.0, std::min(visible.width(), visible.height())));
+    }
+    float targetDist = kMinFitDistance;
+    if (extent >= kDegenerateExtent) {
+        targetDist = std::max(static_cast<float>((extent * 0.5f) / std::tan(m_camera->fov() / 2.0f) * 1.6f * fitScale), kMinFitDistance);
+    } else {
+        targetDist = std::max(startDist, kMinFitDistance);
+    }
+    const QVector3D targetLookAt(center.x(), center.y(), 0.0f);
+
+    animator_.start(ChPose, anim::MapReset,
+                    [this, startRot, targetRotX, startDist, targetDist, startLookAt, targetLookAt](qreal value) -> void {
+        if (!m_camera) {
+            return;
+        }
+        const float t = static_cast<float>(value);
+        const float dist = startDist + (targetDist - startDist) * t;
+        const QVector3D lookAt = startLookAt * (1.0f - t) + targetLookAt * t;
+        m_camera->setDistance(dist);
+        m_camera->setRotAngle(QVector2D(startRot.x() + (targetRotX - startRot.x()) * t, startRot.y() * (1.0f - t)));
+        m_camera->focusOnPosition(lookAt);
+        if (m_axesThumbnailCamera) {
+            m_axesThumbnailCamera->setRotAngle(m_camera->getRotAngle());
+        }
+        updateProjection();
+        updatePlaneGrid();
+        QQuickFramebufferObject::update();
+        onCameraMoved();
+    },
+                    [this]() -> void {
+        updateProjection();
+        updatePlaneGrid();
+        QQuickFramebufferObject::update();
+        onCameraMoved();
+    });
 }
 
 QObject* GraphicsScene3dView::usblLayer() const
@@ -2116,6 +2658,8 @@ void GraphicsScene3dView::setSceneBoundingBoxVisible(bool visible)
 
 void GraphicsScene3dView::fitAllInView()
 {
+    cancelKeyNudge();
+
     auto maxSize = std::max(m_bounds.width(),
                             std::max(m_bounds.height(),
                                      m_bounds.length()));
@@ -2147,12 +2691,40 @@ void GraphicsScene3dView::setIsometricView()
     onCameraMoved();
 }
 
+void GraphicsScene3dView::setCameraAngles(qreal yawDeg, qreal pitchDeg)
+{
+    if (!m_camera || !m_axesThumbnailCamera) {
+        return;
+    }
+
+    if (!qIsFinite(yawDeg) || !qIsFinite(pitchDeg)) {
+        return;
+    }
+
+    cancelCameraPoseAnim();
+    cancelWheelZoom();
+    cancelKeyNudge();
+
+    const qreal yawNorm = std::fmod(std::fmod(yawDeg, 360.0) + 360.0, 360.0);
+    const qreal pitchClamped = std::clamp(pitchDeg, 0.0, 90.0);
+    const QVector2D angles(static_cast<float>(qDegreesToRadians(yawNorm)),
+                           static_cast<float>(qDegreesToRadians(pitchClamped)));
+    m_camera->setRotAngle(angles);
+    m_axesThumbnailCamera->setRotAngle(angles);
+
+    updatePlaneGrid();
+    QQuickFramebufferObject::update();
+    onCameraMoved();
+}
+
 void GraphicsScene3dView::setCancelZoomView()
 {
     setVerticalScale(1.0f);
 }
 
 void GraphicsScene3dView::setMapView() {
+    cancelKeyNudge();
+
     auto datasetLlaRef = datasetPtr_->getLlaRef();
     if (datasetLlaRef.isInit) {
         m_camera->viewLlaRef_ = datasetPtr_->getLlaRef();
@@ -2176,6 +2748,7 @@ void GraphicsScene3dView::setMapViewAnimated()
 {
     cancelCameraPoseAnim();
     cancelWheelZoom();
+    cancelKeyNudge();
 
     if (!m_camera || !datasetPtr_) {
         return;
@@ -2291,6 +2864,59 @@ void GraphicsScene3dView::cancelWheelZoom()
     wheelZoomSmoother_.reset();
 }
 
+void GraphicsScene3dView::stepKeyNudge()
+{
+    auto drain = [](qreal& residual, Smoother& smoother) -> qreal {
+        if (qFuzzyIsNull(residual)) {
+            return 0.0;
+        }
+        const qreal before = residual;
+        const qreal after = static_cast<qreal>(smoother.step(static_cast<float>(before), 0.0f, smooth::KeyNudge));
+        residual = std::fabs(after) <= smooth::KeyNudge.deadband ? 0.0 : after;
+        return before - residual;
+    };
+
+    qreal panX = keyPanResidual_.x();
+    qreal panY = keyPanResidual_.y();
+    const qreal appliedX = drain(panX, keyPanXSmoother_);
+    const qreal appliedY = drain(panY, keyPanYSmoother_);
+    keyPanResidual_ = QPointF(panX, panY);
+
+    if (m_camera && (!qFuzzyIsNull(appliedX) || !qFuzzyIsNull(appliedY))) {
+        const float dist = std::max(1.0f, static_cast<float>(m_camera->distForMapView()));
+        const float step = std::max(5.0f, dist * 0.12f) * 0.2f;
+        m_camera->m_lookAt.setX(m_camera->m_lookAt.x() + static_cast<float>(appliedX) * step);
+        m_camera->m_lookAt.setY(m_camera->m_lookAt.y() + static_cast<float>(appliedY) * step);
+        m_camera->updateViewMatrix();
+
+        notifyManualCameraInteraction();
+        updatePlaneGrid();
+        QQuickFramebufferObject::update();
+        onCameraMoved();
+    }
+
+    const qreal appliedScale = drain(keyVScaleResidual_, keyVScaleSmoother_);
+    if (!qFuzzyIsNull(appliedScale)) {
+        setVerticalScale(m_verticalScale + static_cast<float>(appliedScale));
+    }
+
+    if (keyPanResidual_.isNull() && qFuzzyIsNull(keyVScaleResidual_)) {
+        keyNudgeTimer_->stop();
+    }
+}
+
+void GraphicsScene3dView::cancelKeyNudge()
+{
+    if (keyNudgeTimer_) {
+        keyNudgeTimer_->stop();
+    }
+    keyPanResidual_ = QPointF();
+    keyVScaleResidual_ = 0.0;
+    keyPanXSmoother_.reset();
+    keyPanYSmoother_.reset();
+    keyVScaleSmoother_.reset();
+}
+
 void GraphicsScene3dView::zoomButtonAnimated(qreal steps)
 {
     if (!m_camera || !std::isfinite(steps) || std::fabs(steps) < 1e-6) {
@@ -2320,65 +2946,194 @@ void GraphicsScene3dView::zoomButtonAnimated(qreal steps)
     });
 }
 
-void GraphicsScene3dView::setLastEpochFocusView(bool useAngle, bool useNavigatorView)
+QVector3D GraphicsScene3dView::navigatorLeadOffset() const
 {
-    if (!m_camera->isPerspective_ || !datasetPtr_) {
+    const float yawRadForDir = -m_camera->m_rotAngle.x();
+    QVector3D forwardXY(std::cos(yawRadForDir), std::sin(yawRadForDir), 0.0f);
+    if (!forwardXY.isNull()) {
+        forwardXY.normalize();
+    }
+    const float dist = std::max(1.0f, m_camera->distForMapView()) * 0.7f;
+    const float offset = std::min(std::max(10.0f, dist * 0.30f), dist * 0.85f);
+
+    const float fixFovDeg = static_cast<float>(m_camera->fov()) * (1.0f + m_camera->getHeightAboveGround() / perspectiveEdge_);
+    const float halfFovRad = qDegreesToRadians(fixFovDeg) * 0.5f;
+    const float boatOffAxisRad = std::atan(kNavigatorBoatFrameFraction * std::tan(halfFovRad));
+    const float pitch = m_camera->m_rotAngle.y();
+    const float inFrameOffset = m_camera->m_distToFocusPoint * std::sin(boatOffAxisRad)
+        / std::max(std::cos(pitch - boatOffAxisRad), 0.01f);
+
+    return forwardXY * std::min(offset, inFrameOffset);
+}
+
+QVector3D GraphicsScene3dView::followSegmentPoint() const
+{
+    if (followSegDurS_ <= 0.0f || !followSegClock_.isValid()) {
+        return followSegTo_;
+    }
+    const float u = std::clamp(static_cast<float>(followSegClock_.elapsed()) / 1000.0f / followSegDurS_, 0.0f, 1.0f);
+    return followSegFrom_ + (followSegTo_ - followSegFrom_) * u;
+}
+
+bool GraphicsScene3dView::followSegmentDone() const
+{
+    return followSegDurS_ <= 0.0f || !followSegClock_.isValid()
+        || static_cast<float>(followSegClock_.elapsed()) / 1000.0f >= followSegDurS_;
+}
+
+void GraphicsScene3dView::retargetFollow(const QVector3D& boatPos)
+{
+    if (!m_camera || !m_camera->isPerspective_) {
         return;
     }
 
-    auto* epoch = datasetPtr_->last();
-    if (!epoch) {
+    const QVector3D target(boatPos.x(), boatPos.y(), 1.0f);
+
+    if (!smoothFollow_) {
+        stopFollowTick();
+        snapFollow(target);
         return;
     }
 
-    if (useAngle && !isNorth_) {
+    const bool fresh = !followFixClock_.isValid() || followFixClock_.elapsed() > kFollowStaleMs;
+
+    if (fresh) {
+        followSegFrom_ = target;
+        followSegDurS_ = 0.0f;
+        followFixIntervalS_ = -1.0f;
+    }
+    else {
+        const float measured = std::min(static_cast<float>(followFixClock_.elapsed()) / 1000.0f, kFollowMaxSegmentS);
+        followFixIntervalS_ = followFixIntervalS_ < 0.0f
+            ? measured
+            : followFixIntervalS_ + (measured - followFixIntervalS_) * kFollowIntervalBlend;
+        followSegFrom_ = followSegmentPoint();
+        followSegDurS_ = followFixIntervalS_;
+    }
+
+    followSegTo_ = target;
+    followSegClock_.start();
+    followFixClock_.start();
+
+    if (!followFrameTimer_->isActive()) {
+        followNSmoother_.reset();
+        followESmoother_.reset();
+        m_camera->yawSmoother_.reset();
+        m_camera->pitchSmoother_.reset();
+        followNotifyClock_.invalidate();
+        followFrameTimer_->start();
+    }
+}
+
+bool GraphicsScene3dView::stepFollowRotation(bool instant)
+{
+    const bool headingTween = animator_.isActive(ChHeading);
+    if (instant || headingTween) {
+        m_camera->yawSmoother_.reset();
+        m_camera->pitchSmoother_.reset();
+    }
+    if (headingTween) {
+        return false;
+    }
+
+    const float twoPi = 2.0f * static_cast<float>(M_PI);
+    bool settled = true;
+
+    if (useAngleLocation_ && !isNorth_ && datasetPtr_) {
         const float yawDeg = datasetPtr_->tryRetLastValidYaw();
         if (std::isfinite(yawDeg)) {
-            const float targetYaw = -yawDeg * static_cast<float>(M_PI) / 180.0f;
-            const float smoothedYaw = m_camera->yawSmoother_.stepAngle(m_camera->m_rotAngle.x(), targetYaw, smooth::FollowYaw);
-            m_camera->m_rotAngle.setX(smoothedYaw);
+            const float targetYaw = std::remainder(-qDegreesToRadians(yawDeg), twoPi);
+            const float currentYaw = m_camera->m_rotAngle.x();
+            const bool withinDeadband = std::fabs(std::remainder(targetYaw - currentYaw, twoPi)) <= smooth::FollowYaw.deadband;
+            const float yaw = instant
+                ? (withinDeadband ? currentYaw : targetYaw)
+                : m_camera->yawSmoother_.stepAngle(currentYaw, targetYaw, smooth::FollowYaw);
+            m_camera->m_rotAngle.setX(yaw);
+            const float yawErr = std::fabs(std::remainder(targetYaw - yaw, twoPi));
+            settled = yawErr <= smooth::FollowYaw.deadband + kFollowSettleRad;
         }
     }
 
-    // pos
-    NED boatPosNed = epoch->getPositionGNSS().ned;
-    QVector3D currPos(boatPosNed.n, boatPosNed.e, 1);
-    if (currPos == QVector3D()) {
-        return;
+    if (navigatorViewLocation_) {
+        const float targetPitch = isNorth_ ? 0.0f : qDegreesToRadians(kMaxPitchDeg);
+        const float pitch = instant
+            ? targetPitch
+            : std::clamp(m_camera->pitchSmoother_.step(m_camera->m_rotAngle.y(), targetPitch, smooth::FollowPitch),
+                         0.0f, static_cast<float>(M_PI_2));
+        m_camera->m_rotAngle.setY(pitch);
+        settled = settled && std::fabs(targetPitch - pitch) <= kFollowSettleRad;
     }
 
-    QVector3D focusPoint = currPos;
+    return settled;
+}
 
+void GraphicsScene3dView::snapFollow(const QVector3D& boatPos)
+{
+    stepFollowRotation(true);
 
-    if (useNavigatorView) {
-        // смещение
-        const float yawRadForDir = -m_camera->m_rotAngle.x();
-        QVector3D forwardXY(std::cos(yawRadForDir), std::sin(yawRadForDir), 0.0f);
-        if (!forwardXY.isNull()) {
-            forwardXY.normalize();
-        }
-        const float dist = std::max(1.0f, static_cast<float>(m_camera->distForMapView())) * 0.7f;
-        const float kMin      = 10.0f;
-        const float kFrac     = 0.30f;
-        const float kMaxFrac  = 0.85f;
-        float offset = std::max(kMin, dist * kFrac);
-        offset = std::min(offset, dist * kMaxFrac);
-        focusPoint += forwardXY * offset;
-
-        // тангаж
-        const float targetPitchRad = isNorth_ ? 0.0f : qDegreesToRadians(30.0f);
-        float next = m_camera->pitchSmoother_.step(m_camera->m_rotAngle.y(), targetPitchRad, smooth::FollowPitch);
-        next = std::clamp(next, 0.0f, float(M_PI_2));
-        m_camera->m_rotAngle.setY(next);
+    QVector3D goal = boatPos;
+    if (navigatorViewLocation_) {
+        goal += navigatorLeadOffset();
     }
 
-    m_camera->focusOnPosition(focusPoint);
-
-    m_axesThumbnailCamera->setRotAngle(m_camera->getRotAngle());
+    m_camera->focusOnPosition(goal);
+    if (m_axesThumbnailCamera) {
+        m_axesThumbnailCamera->setRotAngle(m_camera->getRotAngle());
+    }
 
     updatePlaneGrid();
     QQuickFramebufferObject::update();
     onCameraMoved();
+}
+
+void GraphicsScene3dView::stepFollow()
+{
+    if (!m_camera || !datasetPtr_ || !m_camera->isPerspective_ || !smoothFollow_
+        || !trackLastData_ || followSuspended_ || contactPlacementArmed_ || missionEditorActive_) {
+        stopFollowTick();
+        return;
+    }
+
+    const bool rotationSettled = stepFollowRotation(false);
+    bool settled = rotationSettled && followSegmentDone();
+
+    QVector3D goal = followSegmentPoint();
+    if (navigatorViewLocation_) {
+        goal += navigatorLeadOffset();
+    }
+
+    const float n = followNSmoother_.step(m_camera->m_lookAt.x(), goal.x(), smooth::FollowPos);
+    const float e = followESmoother_.step(m_camera->m_lookAt.y(), goal.y(), smooth::FollowPos);
+    settled = settled && std::fabs(goal.x() - n) <= kFollowSettleM && std::fabs(goal.y() - e) <= kFollowSettleM;
+
+    m_camera->focusOnPosition(settled ? goal : QVector3D(n, e, goal.z()));
+    if (m_axesThumbnailCamera) {
+        m_axesThumbnailCamera->setRotAngle(m_camera->getRotAngle());
+    }
+
+    updatePlaneGrid();
+    QQuickFramebufferObject::update();
+
+    if (settled) {
+        followFrameTimer_->stop();
+        onCameraMoved();
+        return;
+    }
+
+    if (!followNotifyClock_.isValid() || followNotifyClock_.elapsed() >= kFollowNotifyMs) {
+        followNotifyClock_.start();
+        onCameraMoved();
+    }
+}
+
+void GraphicsScene3dView::stopFollowTick()
+{
+    if (followFrameTimer_ && followFrameTimer_->isActive()) {
+        followFrameTimer_->stop();
+        onCameraMoved();
+    }
+    followFixClock_.invalidate();
+    followFixIntervalS_ = -1.0f;
 }
 
 void GraphicsScene3dView::setIdleMode()
@@ -2412,6 +3167,7 @@ void GraphicsScene3dView::setVerticalScale(float scale)
 void GraphicsScene3dView::resetVerticalScale()
 {
     cancelVScaleAnim();
+    cancelKeyNudge();
 
     const float start = m_verticalScale;
     if (std::fabs(start - 1.0f) < 1e-4f) {
@@ -2506,16 +3262,12 @@ void GraphicsScene3dView::setDataset(Dataset *dataset)
                          }
                      }, Qt::QueuedConnection);
 
-    // QUEUED, and not by preference: addUsblSolution runs on the link thread (the device
-    // connections are Direct unless SEPARATE_READING), while the controller re-projects against
-    // the camera and writes into a render impl the GUI thread owns.
     QObject::connect(datasetPtr_, &Dataset::usblSolutionAdded,
                      usblLayerController_, &UsblLayerController::onUsblSolution,
                      Qt::QueuedConnection);
 
     QObject::connect(datasetPtr_, &Dataset::updatedLlaRef,
                      this,      [this]() -> void {
-                         surfaceView_->setLlaRef(datasetPtr_->getLlaRef());
                          forceUpdateDatasetLlaRef();
                          fitAllInView();
                      }, Qt::DirectConnection);
@@ -3183,6 +3935,11 @@ void GraphicsScene3dView::rebuildGeoJsonLayerIfNeeded()
 
 std::tuple<float, float, float, float> GraphicsScene3dView::getFieldViewDim() const
 {
+    return getFieldViewDim(QRectF(0.0, 0.0, width(), height()));
+}
+
+std::tuple<float, float, float, float> GraphicsScene3dView::getFieldViewDim(const QRectF& screenRect) const
+{
     float reductorFactor = -0.05f;
     QVector<QPair<float, float>> cornerMultipliers = {
         {       reductorFactor,         reductorFactor }, // lt
@@ -3198,8 +3955,8 @@ std::tuple<float, float, float, float> GraphicsScene3dView::getFieldViewDim() co
     float maxY = std::numeric_limits<float>::lowest();
 
     for (const auto& multiplier : cornerMultipliers) {
-        float currWidth  = width() * multiplier.first;
-        float currHeight = height() * multiplier.second;
+        float currWidth  = static_cast<float>(screenRect.x() + screenRect.width() * multiplier.first);
+        float currHeight = static_cast<float>(height() - (screenRect.y() + screenRect.height() * multiplier.second));
 
         QVector3D point;
         if (m_camera->getIsPerspective()) {
@@ -3226,6 +3983,15 @@ std::tuple<float, float, float, float> GraphicsScene3dView::getFieldViewDim() co
     }
 
     return { minX, maxX, minY, maxY };
+}
+
+void GraphicsScene3dView::refreshSceneContentVisible()
+{
+    const bool visible = m_camera && !m_camera->getIsFarAwayFromOriginLla();
+    if (sceneContentVisible_ != visible) {
+        sceneContentVisible_ = visible;
+        emit sceneContentVisibleChanged();
+    }
 }
 
 void GraphicsScene3dView::onCameraMoved()
@@ -3257,6 +4023,7 @@ void GraphicsScene3dView::onCameraMoved()
     forceSingleZoomWasActive_ = forceSingleZoom;
 
     updateProjection();
+    refreshSceneContentVisible();
 
     int currZoom = pickZoomByDistance(m_camera->distForMapView());
 
@@ -3384,8 +4151,12 @@ void GraphicsScene3dView::onPositionAdded(uint64_t indx)
         return;
     }
 
+    const bool wasLive = positionsLive_;
     positionsLive_ = true;
     positionsLiveTimer_->start();
+    if (!wasLive && !contactPlacementArmed_) {
+        releaseFollowAfterContact();
+    }
 
     boatTrack_->onPositionAdded(indx); // сюда лодка
 
@@ -3404,8 +4175,8 @@ void GraphicsScene3dView::onPositionAdded(uint64_t indx)
         m_planeGrid->setCirclePosition(boatPosVec3D);
     }
 
-    if (trackLastData_ && !followSuspended_) {
-        setLastEpochFocusView(useAngleLocation_, navigatorViewLocation_); // сюда лодка
+    if (trackLastData_ && !followSuspended_ && !contactPlacementArmed_ && !missionEditorActive_) {
+        retargetFollow(boatPosVec3D);
     }
 }
 
@@ -3540,6 +4311,10 @@ void GraphicsScene3dView::InFboRenderer::synchronize(QQuickFramebufferObject * f
     m_renderer->contactsRenderImpl_         = *(dynamic_cast<Contacts::ContactsRenderImplementation*>(view->contacts_->m_renderImpl));
     m_renderer->geoJsonLayerRenderImpl_     = *(dynamic_cast<GeoJsonLayer::GeoJsonLayerRenderImplementation*>(view->geoJsonLayer_->m_renderImpl));
     view->ruler_->rebuildIfNeeded();
+    view->missionController_->rebuildIfNeeded();
+    m_renderer->missionLayerRenderImpl_     = *(dynamic_cast<MissionLayer::MissionLayerRenderImplementation*>(view->missionLayer_->m_renderImpl));
+    view->missionRunController_->rebuildIfNeeded();
+    m_renderer->missionRunLayerRenderImpl_  = *(dynamic_cast<MissionLayer::MissionLayerRenderImplementation*>(view->missionRunLayer_->m_renderImpl));
     m_renderer->rulerToolRenderImpl_        = *(dynamic_cast<RulerTool::RulerToolRenderImplementation*>(view->rulerTool_->m_renderImpl));
     // Re-projected BEFORE the copy, for the same reason the ruler is: a frame change this frame
     // must reach the renderer this frame, or the layer lags the camera by one.
@@ -3549,6 +4324,8 @@ void GraphicsScene3dView::InFboRenderer::synchronize(QQuickFramebufferObject * f
     m_renderer->m_pointGroupRenderImpl      = *(dynamic_cast<PointGroup::PointGroupRenderImplementation*>(view->m_pointGroup->m_renderImpl));
     m_renderer->navigationArrowRenderImpl_  = *(dynamic_cast<NavigationArrow::NavigationArrowRenderImplementation*>(view->navigationArrow_->m_renderImpl));
     m_renderer->m_viewSize                  = view->size();
+    m_renderer->projectionShift_            = view->missionProjectionShift();
+    m_renderer->hudRect_                    = view->missionVisibleRect();
     m_renderer->m_camera                    = *view->m_camera;
     m_renderer->m_axesThumbnailCamera       = *view->m_axesThumbnailCamera;
     m_renderer->m_comboSelectionRect        = view->m_comboSelectionRect;
@@ -3882,9 +4659,9 @@ void GraphicsScene3dView::Camera::rotate(const QVector2D& lastMouse, const QVect
 
     m_rotAngle += r;
 
-    const float kMinPitchRad = qDegreesToRadians(30.0f); // angle limit
-    if (m_rotAngle.y() > kMinPitchRad) {
-        m_rotAngle.setY(kMinPitchRad);
+    const float maxPitchRad = qDegreesToRadians(kMaxPitchDeg);
+    if (m_rotAngle.y() > maxPitchRad) {
+        m_rotAngle.setY(maxPitchRad);
     }
 
     tryResetRotateAngle();
@@ -3901,9 +4678,9 @@ void GraphicsScene3dView::Camera::rotate(const QPointF& prevCenter, const QPoint
     m_rotAngle.setX(m_rotAngle.x() - qDegreesToRadians(angleDelta));
     m_rotAngle.setY(m_rotAngle.y() + qDegreesToRadians(angleDeltaY * increaseCoeff));
 
-    const float kMinPitchRad = qDegreesToRadians(30.0f); // angle limit
-    if (m_rotAngle.y() > kMinPitchRad) {
-        m_rotAngle.setY(kMinPitchRad);
+    const float maxPitchRad = qDegreesToRadians(kMaxPitchDeg);
+    if (m_rotAngle.y() > maxPitchRad) {
+        m_rotAngle.setY(maxPitchRad);
     }
 
     tryResetRotateAngle();
@@ -4110,7 +4887,7 @@ void GraphicsScene3dView::Camera::resetRotationAngle()
 void GraphicsScene3dView::Camera::updateCameraParams()
 {
     if (viewPtr_) { // zoom limit
-        const float kMinGroundDist = 1.0f;
+        const float kMinGroundDist = 10.0f;
         const float kMinCos = 0.01f;
         const float cosPitch = std::fabs(cosf(m_rotAngle.y()));
 
@@ -4131,6 +4908,7 @@ void GraphicsScene3dView::Camera::updateCameraParams()
     isPerspective_ = resolvePerspectiveByGround(distToGround_, perspEdge, prevPerspective);
     if (viewPtr_ && prevPerspective != isPerspective_) {
         emit viewPtr_->cameraPerspectiveChanged(isPerspective_);
+        viewPtr_->refreshSceneContentVisible();
     }
 }
 
@@ -4156,6 +4934,9 @@ void GraphicsScene3dView::Camera::tryToChangeViewLlaRef()
             viewLlaRef_ = lookAtLlaRef;
             m_lookAt = QVector3D(0.0f, 0.0f, 0.0f);
         }
+    }
+    if (viewPtr_) {
+        viewPtr_->refreshSceneContentVisible();
     }
 }
 

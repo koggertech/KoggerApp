@@ -46,6 +46,9 @@ public:
         QVector<QVector3D> buildTileNormalSums(const SurfaceTile& tile) const;
         QVector<QVector3D> normalizeNormals(const QVector<QVector3D>& normalSums) const;
         QVector<QVector3D> buildTileNormals(const SurfaceTile& tile) const;
+        float depthRangeMin() const;
+        float depthRangeMax() const;
+        QVector3D samplePalette(float norm) const;
         void rebuildSeamlessTileNormals(const QHash<TileKey, SurfaceTile>& tiles,
                                         QHash<TileKey, QVector<QVector3D>>& outNormals) const;
         void updateBounds() final;
@@ -59,8 +62,10 @@ public:
         float maxZ_; // from dataprocessor
         float surfaceStep_; // from dataprocessor
         int colorIntervalsSize_; // from dataprocessor
+        std::vector<uint8_t> isoPalette_;
         bool iVis_;
         bool mVis_;
+        bool bandedColors_;
         QHash<TileKey, QVector<QVector3D>> tileNormals_;
         QVector<IsoLabel> isoLabels_;
         float labelStep_;
@@ -82,6 +87,7 @@ public:
     void   setSurfaceColorTableTextureId(GLuint textureId);
     void   setIVisible(bool state);
     void   setMVisible(bool state);
+    void   setBandedColors(bool state);
     void   setIsobathsLabelStepSize(float val);
     void   setCameraDistToFocusPoint(float val);
     GLuint getMosaicTextureIdByTileId(const TileKey& tileId) const;
@@ -99,9 +105,6 @@ public:
     GLuint                                            takeMosaicColorTableToDelete();
     std::vector<uint8_t>                              takeSurfaceColorTableToAppend();
     GLuint                                            takeSurfaceColorTableToDelete();
-
-    void setLlaRef(LLARef llaRef);
-    bool saveVerticesToFile(const QString& path);
 
     bool trySetMosaicTextureId(const TileKey& key, GLuint texId);
     bool hasTile(const TileKey& key) const;
@@ -131,7 +134,7 @@ private:
 private:
     QMutex mosaicTexTasksMutex_;
 
-    const float kLabelZShift = 0.03f;
+    static constexpr float kLabelZShift = 0.03f;
 
     std::vector<uint8_t>                            mosaicColorTableToAppend_;
     GLuint                                          mosaicColorTableToDelete_;
@@ -139,5 +142,4 @@ private:
     QVector<GLuint>                                 mosaicTileTextureToDelete_;
     std::vector<uint8_t>                            surfaceColorTableToAppend_;
     GLuint                                          surfaceColorTableToDelete_;
-    LLARef llaRef_;
 };

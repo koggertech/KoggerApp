@@ -1,7 +1,8 @@
-import QtQuick 2.15
+import QtQuick
 import QtQuick.Window 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Effects
 import kqml_types 1.0
 
 Item {
@@ -16,10 +17,20 @@ Item {
     property string gearMode: "app"
     property color headerColor: AppPalette.headerBg
     property color panelColor: AppPalette.bg
+    property Item glassSource: null
+    property real glassTint: AppPalette.glassAlpha
+    property int glassBlurPx: 40
+    readonly property bool _glass: glassSource !== null
+    readonly property color _panelFill: _glass ? Qt.rgba(panelColor.r, panelColor.g, panelColor.b, glassTint) : panelColor
     property bool panelShadowEnabled: true
     property real panelShadowOpacity: 0.72
     property int panelShadowSize: 30
     property real panelSizePx: 300
+    property real floatGap: Tokens.spaceMd
+    property real floatRadius: Tokens.radiusXl
+    property real leftInnerGapExtra: 0
+    readonly property real _innerGapExtra: _shownSide === "left" ? leftInnerGapExtra : 0
+    readonly property rect panelRect: Qt.rect(panel.x, panel.y, panel.width, panel.height)
     property int scrollBarReservePx: Tokens.spaceXl
     readonly property int _scrollThumbW: Math.round(12 * AppPalette.scale)
     property int scrollAutoHideMs: 1500
@@ -28,16 +39,86 @@ Item {
     property real progress: open ? 1.0 : 0.0
     readonly property real panelWidth: panelSizePx
 
+    property string _shownSide: "left"
+    property real _sideSwap: 1.0
+    readonly property string shownSide: _shownSide
+    readonly property real sideSwap: _sideSwap
+    readonly property real slideProgress: progress * _sideSwap
+
+    function _syncSideNow() {
+        sideSwapOutAnim.stop()
+        sideSwapBackAnim.stop()
+        _shownSide = resolvedSide
+        _sideSwap = 1.0
+    }
+
+    function _applySide() {
+        if (progress <= 0.01) {
+            _syncSideNow()
+            return
+        }
+        if (!open || (resolvedSide === _shownSide && _sideSwap >= 1.0))
+            return
+        sideSwapOutAnim.stop()
+        sideSwapBackAnim.stop()
+        if (resolvedSide === _shownSide) {
+            sideSwapBackAnim.from = _sideSwap
+            sideSwapBackAnim.start()
+        } else {
+            sideSwapOutStep.from = _sideSwap
+            sideSwapOutAnim.start()
+        }
+    }
+
+    onResolvedSideChanged: _applySide()
+
+    Component.onCompleted: _syncSideNow()
+
+    SequentialAnimation {
+        id: sideSwapOutAnim
+        NumberAnimation {
+            id: sideSwapOutStep
+            target: panelRoot
+            property: "_sideSwap"
+            to: 0.0
+            duration: AppPalette.sidebarAnimMs
+            easing.type: Easing.InCubic
+        }
+        ScriptAction { script: panelRoot._shownSide = panelRoot.resolvedSide }
+        NumberAnimation {
+            target: panelRoot
+            property: "_sideSwap"
+            from: 0.0
+            to: 1.0
+            duration: AppPalette.sidebarAnimMs
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    NumberAnimation {
+        id: sideSwapBackAnim
+        target: panelRoot
+        property: "_sideSwap"
+        to: 1.0
+        duration: AppPalette.sidebarAnimMs
+        easing.type: Easing.OutCubic
+    }
+
     signal closeRequested()
     signal interacted()          // any press inside the panel (for last-active routing)
 
     property bool showBack: false
     signal backRequested()
 
+    property bool showHelp: false
+    signal helpRequested()
+
     property Component subPage: null
     property bool subPageOpen: false
 
-    readonly property bool subPageCovers: subPageOpen && subPageHost.x > -0.5
+    readonly property bool subPageCovers: subPageOpen && subPageHost.slide > 0.999
+    readonly property real _mainOpacity: 1 - subPageHost.slide
+    readonly property bool _subSliding: subPageHost.slide > 0.001 && subPageHost.slide < 0.999
     property Item _mainFocusMemo: null
 
     function _isWithin(item, ancestor) {
@@ -141,6 +222,7 @@ Item {
             return
 
         kbdScrollAnim.stop()
+        wheelScrollAnim.stop()
         focusScrollAnim.stop()
         focusScrollAnim.target = flick
         focusScrollAnim.from = cy
@@ -231,6 +313,7 @@ Item {
               : kind === "down"   ? Math.min(maxY, f.contentY + f.height * 0.9)
               :                     Math.max(0, f.contentY - f.height * 0.9)
         focusScrollAnim.stop()
+        wheelScrollAnim.stop()
         kbdScrollAnim.stop()
         kbdScrollAnim.target = f
         kbdScrollAnim.from = f.contentY
@@ -245,9 +328,48 @@ Item {
         easing.type: Easing.OutCubic
     }
 
-    onOpenChanged: {
-        if (!open)
+    property real wheelSpeed: 1.3
+    property real _fineWheelAt: 0
+    property bool _wheelFine: false
+
+    function _wheelScroll(f, event) {
+        var dy = event.angleDelta.y
+        var now = Date.now()
+        if (dy % 120 !== 0)
+            _fineWheelAt = now
+        var fine = now - _fineWheelAt < 300
+        var maxY = Math.max(0, f.contentHeight - f.height)
+        var chained = !fine && wheelScrollAnim.running && wheelScrollAnim.target === f
+        var base = chained ? wheelScrollAnim.to : f.contentY
+        var step = Qt.styleHints.wheelScrollLines * 24 * (fine ? 1 : wheelSpeed * AppPalette.scale)
+        var y = Math.max(0, Math.min(maxY, base - dy / 120 * step))
+        if (Math.abs(y - base) < 0.5)
             return
+        focusScrollAnim.stop()
+        kbdScrollAnim.stop()
+        scrollToTopAnim.stop()
+        wheelScrollAnim.stop()
+        _wheelFine = fine
+        wheelScrollAnim.target = f
+        wheelScrollAnim.from = f.contentY
+        wheelScrollAnim.to = y
+        wheelScrollAnim.start()
+    }
+
+    NumberAnimation {
+        id: wheelScrollAnim
+        property: "contentY"
+        duration: panelRoot._wheelFine ? 300 : 180
+        easing.type: panelRoot._wheelFine ? Easing.OutExpo : Easing.OutCubic
+    }
+
+    onOpenChanged: {
+        if (!open) {
+            sideSwapOutAnim.stop()
+            sideSwapBackAnim.stop()
+            return
+        }
+        _applySide()
         contentFlick.contentY = 0
         if (subPageOpen)
             Qt.callLater(panelRoot._focusSubPage)
@@ -276,13 +398,16 @@ Item {
     Rectangle {
         id: panel
 
-        x: panelRoot.resolvedSide === "left"
-           ? -panelRoot.panelWidth + panelRoot.panelWidth * panelRoot.progress
-           : panelRoot.width - panelRoot.panelWidth * panelRoot.progress
-        y: 0
-        width: panelRoot.panelWidth
-        height: panelRoot.height
-        color: panelRoot.panelColor
+        x: (panelRoot._shownSide === "left"
+            ? -panelRoot.panelWidth + panelRoot.panelWidth * panelRoot.slideProgress
+            : panelRoot.width - panelRoot.panelWidth * panelRoot.slideProgress)
+           + panelRoot.floatGap
+        y: panelRoot.floatGap
+        width: Math.max(0, panelRoot.panelWidth - panelRoot.floatGap * 2 - panelRoot._innerGapExtra)
+        height: Math.max(0, panelRoot.height - panelRoot.floatGap * 2)
+        radius: panelRoot.floatRadius
+        color: panelRoot._panelFill
+        clip: true
         z: 2
 
         MouseArea {
@@ -325,7 +450,9 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            color: panelRoot.headerColor
+            color: panelRoot._glass ? "transparent" : panelRoot.headerColor
+            topLeftRadius: panel.radius
+            topRightRadius: panel.radius
             height: topSectionContent.y + topSectionContent.implicitHeight + Tokens.spaceLg
             z: 1
 
@@ -420,6 +547,27 @@ Item {
                     }
 
                     KButton {
+                        visible: panelRoot.showHelp
+                        text: "?"
+                        width: Tokens.controlHLg
+                        height: Tokens.controlHLg
+                        fontPixelSize: Tokens.fontXl
+                        normalBg: AppPalette.controlRaised
+                        hoverBg:  Qt.lighter(AppPalette.controlRaised, 1.2)
+                        toolTipText: qsTr("Tutorial")
+                        Layout.preferredWidth: width
+                        Layout.preferredHeight: height
+                        Layout.minimumWidth: width
+                        Layout.minimumHeight: height
+                        Layout.maximumWidth: width
+                        Layout.maximumHeight: height
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: panelRoot.helpRequested()
+
+                        KTutorialAnchor { key: "settings.help" }
+                    }
+
+                    KButton {
                         text: "\u2715"
                         width: Tokens.controlHLg
                         height: Tokens.controlHLg
@@ -464,7 +612,9 @@ Item {
             contentHeight: Math.max(height, contentColumn.implicitHeight)
             interactive: contentHeight > height + 1
             enabled: !panelRoot.subPageCovers
+            opacity: panelRoot._mainOpacity
             z: 2
+            onMovementStarted: wheelScrollAnim.stop()
 
             // Attached ScrollBar.vertical: positioning intentionally NOT
             // delegated to Qt's internal layout — Qt fixes x at flickable
@@ -493,55 +643,25 @@ Item {
         // This standalone ScrollBar binds bidirectionally to contentFlick
         // via size/position and writes contentY when dragged. Full control
         // over geometry, width and styling.
-        ScrollBar {
+        KScrollBar {
             id: vScroll
-            orientation: Qt.Vertical
-            policy: contentFlick.contentHeight > contentFlick.height + 1
-                    ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-
+            flickable: contentFlick
             parent: panel
             anchors.top: contentFlick.top
             anchors.bottom: contentFlick.bottom
             anchors.right: contentFlick.right
             anchors.rightMargin: Math.round((panelRoot.scrollBarReservePx - panelRoot._scrollThumbW) / 2)
-            width: panelRoot._scrollThumbW
-            implicitWidth: panelRoot._scrollThumbW
-            z: 4
+            thumbWidth: panelRoot._scrollThumbW
+            autoHideMs: panelRoot.scrollAutoHideMs
+            opacity: panelRoot._mainOpacity
+            onPressedChanged: if (pressed) wheelScrollAnim.stop()
+        }
 
-            size: contentFlick.contentHeight > 0
-                  ? Math.min(1, contentFlick.height / contentFlick.contentHeight) : 0
-            position: contentFlick.contentHeight > 0
-                      ? contentFlick.contentY / contentFlick.contentHeight : 0
-            stepSize: 0.04
-            active: contentFlick.movingVertically || pressed || hovered
-
-            property bool _shown: false
-            Timer { id: vScrollHideTimer; interval: panelRoot.scrollAutoHideMs; onTriggered: vScroll._shown = false }
-            onActiveChanged: { if (active) { vScrollHideTimer.stop(); vScroll._shown = true } else vScrollHideTimer.restart() }
-            onVisibleChanged: if (visible) { vScroll._shown = true; vScrollHideTimer.restart() }
-            Connections {
-                target: contentFlick
-                function onContentYChanged() { vScroll._shown = true; if (!vScroll.active) vScrollHideTimer.restart() }
-            }
-
-            onPositionChanged: {
-                if (vScroll.pressed) {
-                    contentFlick.contentY = vScroll.position * contentFlick.contentHeight
-                }
-            }
-
-            contentItem: Rectangle {
-                implicitWidth: vScroll.width
-                radius: width / 2
-                color: vScroll.pressed
-                       ? AppPalette.text
-                       : (vScroll.hovered ? AppPalette.textSecond : AppPalette.textMuted)
-                opacity: !vScroll._shown ? 0.0
-                         : (vScroll.pressed ? 0.85 : (vScroll.hovered ? 0.65 : 0.45))
-                Behavior on color   { ColorAnimation { duration: 120 } }
-                Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-            }
-            background: Item {}
+        WheelHandler {
+            parent: contentFlick
+            target: null
+            enabled: contentFlick.interactive
+            onWheel: function(event) { panelRoot._wheelScroll(contentFlick, event) }
         }
 
         // ── Scroll-edge fade overlays ─────────────────────────────────────
@@ -561,7 +681,7 @@ Item {
             var arr = panelRoot.store._settingsGroupInstances
             for (var i = 0; i < arr.length; ++i) {
                 var g = arr[i]
-                if (!g || !g._bodyShown)
+                if (!g || !g.bodyShown)
                     continue
                 if (g._pinningToTop)
                     return true
@@ -573,15 +693,15 @@ Item {
 
         Rectangle {
             id: topFade
-            x: contentFlick.x
+            x: contentFlick.x + contentColumn.x
             y: contentFlick.y
-            width: contentFlick.width - panelRoot.scrollBarReservePx
+            width: contentColumn.width
             height: panel._fadeHeight
             z: 3
-            opacity: (contentFlick.atYBeginning || panel._stickyHeaderAtTop) ? 0.0 : 1.0
+            opacity: ((contentFlick.atYBeginning || panel._stickyHeaderAtTop) ? 0.0 : 1.0) * panelRoot._mainOpacity
             visible: opacity > 0.01
             Behavior on opacity {
-                enabled: !panel._stickyHeaderAtTop
+                enabled: !panel._stickyHeaderAtTop && !panelRoot._subSliding
                 NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
             }
 
@@ -593,14 +713,17 @@ Item {
 
         Rectangle {
             id: bottomFade
-            x: contentFlick.x
+            x: contentFlick.x + contentColumn.x
             y: contentFlick.y + contentFlick.height - height
-            width: contentFlick.width - panelRoot.scrollBarReservePx
+            width: contentColumn.width
             height: panel._fadeHeight
             z: 3
-            opacity: contentFlick.atYEnd ? 0.0 : 1.0
+            opacity: (contentFlick.atYEnd ? 0.0 : 1.0) * panelRoot._mainOpacity
             visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on opacity {
+                enabled: !panelRoot._subSliding
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
 
             gradient: Gradient {
                 GradientStop { position: 0.0; color: panel._fadeEnd }
@@ -615,16 +738,19 @@ Item {
             width: panel.width
             z: 5                                   // above content (2), fades (3), scrollbar (4)
             clip: true
-            x: panelRoot.subPageOpen ? 0 : -width
-            visible: panelRoot.subPage !== null && (panelRoot.subPageOpen || x > -width + 0.5)
+            property real slide: panelRoot.subPageOpen ? 1 : 0
+            x: -width * (1 - slide)
+            visible: panelRoot.subPage !== null && (panelRoot.subPageOpen || slide > 0.001)
 
-            Behavior on x {
+            Behavior on slide {
                 NumberAnimation { duration: Anim.subpageMs; easing.type: Anim.subpageEasing }
             }
 
             Rectangle {
                 anchors.fill: parent
-                color: panelRoot.panelColor
+                color: panelRoot._glass ? "transparent" : panelRoot.panelColor
+                bottomLeftRadius: panel.radius
+                bottomRightRadius: panel.radius
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
@@ -647,6 +773,7 @@ Item {
                 contentWidth: Math.max(0, width - panelRoot.scrollBarReservePx)
                 contentHeight: Math.max(height, subLoader.implicitHeight)
                 interactive: contentHeight > height + 1
+                onMovementStarted: wheelScrollAnim.stop()
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                 Loader {
@@ -659,83 +786,82 @@ Item {
                 }
             }
 
-            ScrollBar {
+            KScrollBar {
                 id: subVScroll
-                orientation: Qt.Vertical
-                policy: subFlick.contentHeight > subFlick.height + 1
-                        ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-
+                flickable: subFlick
                 parent: subPageHost
                 anchors.top: subFlick.top
                 anchors.bottom: subFlick.bottom
                 anchors.right: subFlick.right
                 anchors.rightMargin: Math.round((panelRoot.scrollBarReservePx - panelRoot._scrollThumbW) / 2)
-                width: panelRoot._scrollThumbW
-                implicitWidth: panelRoot._scrollThumbW
-                z: 4
+                thumbWidth: panelRoot._scrollThumbW
+                autoHideMs: panelRoot.scrollAutoHideMs
+                onPressedChanged: if (pressed) wheelScrollAnim.stop()
+            }
 
-                size: subFlick.contentHeight > 0
-                      ? Math.min(1, subFlick.height / subFlick.contentHeight) : 0
-                position: subFlick.contentHeight > 0
-                          ? subFlick.contentY / subFlick.contentHeight : 0
-                stepSize: 0.04
-                active: subFlick.movingVertically || pressed || hovered
-
-                property bool _shown: false
-                Timer { id: subVScrollHideTimer; interval: panelRoot.scrollAutoHideMs; onTriggered: subVScroll._shown = false }
-                onActiveChanged: { if (active) { subVScrollHideTimer.stop(); subVScroll._shown = true } else subVScrollHideTimer.restart() }
-                onVisibleChanged: if (visible) { subVScroll._shown = true; subVScrollHideTimer.restart() }
-                Connections {
-                    target: subFlick
-                    function onContentYChanged() { subVScroll._shown = true; if (!subVScroll.active) subVScrollHideTimer.restart() }
-                }
-
-                onPositionChanged: {
-                    if (subVScroll.pressed)
-                        subFlick.contentY = subVScroll.position * subFlick.contentHeight
-                }
-
-                contentItem: Rectangle {
-                    implicitWidth: subVScroll.width
-                    radius: width / 2
-                    color: subVScroll.pressed
-                           ? AppPalette.text
-                           : (subVScroll.hovered ? AppPalette.textSecond : AppPalette.textMuted)
-                    opacity: !subVScroll._shown ? 0.0
-                             : (subVScroll.pressed ? 0.85 : (subVScroll.hovered ? 0.65 : 0.45))
-                    Behavior on color   { ColorAnimation { duration: 120 } }
-                    Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-                }
-                background: Item {}
+            WheelHandler {
+                parent: subFlick
+                target: null
+                enabled: subFlick.interactive
+                onWheel: function(event) { panelRoot._wheelScroll(subFlick, event) }
             }
         }
     }
 
-    Rectangle {
+    Item {
         id: panelShadow
 
+        x: panel.x
         y: panel.y
-        width: panelRoot.panelShadowSize
+        width: panel.width
         height: panel.height
-        x: panelRoot.resolvedSide === "left" ? panel.x + panel.width : panel.x - width
         z: 1
-        visible: panelRoot.panelShadowEnabled && panelRoot.progress > 0.01
-        opacity: panelRoot.panelShadowOpacity * panelRoot.progress
+        visible: panelRoot.panelShadowEnabled && panelRoot.slideProgress > 0.01
 
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop {
-                position: 0.0
-                color: panelRoot.resolvedSide === "left" ? AppPalette.shadow0 : "#00000000"
-            }
-            GradientStop {
-                position: 0.45
-                color: AppPalette.shadowMid
-            }
-            GradientStop {
-                position: 1.0
-                color: panelRoot.resolvedSide === "left" ? "#00000000" : AppPalette.shadow0
-            }
+        Rectangle {
+            id: panelShadowSource
+            anchors.fill: parent
+            radius: panel.radius
+            color: panelRoot.panelColor
+            visible: false
         }
+
+        ShaderEffectSource {
+            id: panelShadowCut
+            readonly property int pad: panelRoot.panelShadowSize
+            width: parent.width + pad * 2
+            height: parent.height + pad * 2
+            sourceItem: panelRoot._glass && panelShadow.visible ? panelShadowSource : null
+            sourceRect: Qt.rect(-pad, -pad, width, height)
+            visible: false
+        }
+
+        MultiEffect {
+            anchors.fill: panelShadowSource
+            source: panelShadowSource
+            shadowEnabled: true
+            shadowColor: AppPalette.shadow0
+            shadowBlur: 1.0
+            blurMax: panelRoot.panelShadowSize
+            shadowOpacity: panelRoot.panelShadowOpacity * panelRoot.slideProgress
+            maskEnabled: panelRoot._glass
+            maskInverted: true
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 0.5
+            maskSource: panelShadowCut
+        }
+    }
+
+    KGlassBackdrop {
+        id: glass
+        x: panel.x
+        y: panel.y
+        width: panel.width
+        height: panel.height
+        z: 1
+        source: panelRoot.glassSource
+        radius: panel.radius
+        blurPx: panelRoot.glassBlurPx
+        visible: panelRoot._glass && panelRoot.slideProgress > 0.01
     }
 }

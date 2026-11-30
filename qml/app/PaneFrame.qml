@@ -1,7 +1,10 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import QtQuick.Window 2.15
 import Qt5Compat.GraphicalEffects
+import QtQuick.Effects
 import kqml_types 1.0
+import "LayoutRules.js" as Rules
 
 Item {
     id: paneItem
@@ -37,9 +40,16 @@ Item {
     property int popupSourceLeafId: store.popupSourceLeafIdForHost(paneItem.leafId)
     property var popupCandidates: store.popupCandidateItemsForHost(paneItem.leafId)
     readonly property bool _editing: !!store.editableMode
-    readonly property real cornerRadius: _editing ? 0 : Tokens.paneRadiusPx
+    readonly property bool _solePane: paneItem.isMaximized
+                                      || (store.leafRectModel && store.leafRectModel.count === 1)
+    readonly property bool _workspaceFillsWindow: workspaceItem.width >= Window.width - 0.5
+                                                  && workspaceItem.height >= Window.height - 0.5
+    readonly property bool _edgeToEdge: _solePane && _workspaceFillsWindow
+    readonly property real cornerRadius: (_editing || _edgeToEdge) ? 0 : Tokens.paneRadiusPx
     readonly property real paneGap: _editing ? 0 : Tokens.paneGapPx
     readonly property real dimBleed: Math.max(2, Math.round(2 * AppPalette.scale))
+    property int shadowSize: 30
+    property real shadowOpacity: 0.72
     readonly property bool _outerRight: (x + width) >= (workspaceItem.width - 0.5)
     readonly property bool _outerBottom: (y + height) >= (workspaceItem.height - 0.5)
     readonly property real _leftInset: _editing ? 0 : (Math.floor(x) - x)
@@ -113,6 +123,36 @@ Item {
         }
     }
 
+    Item {
+        parent: paneItem.parent
+        x: paneItem.x + paneSurface.x
+        y: paneItem.y + paneSurface.y
+        width: paneSurface.width
+        height: paneSurface.height
+        z: ZOrder.paneShadow
+        opacity: paneItem.opacity
+        visible: paneItem.visible && !paneItem._editing && !paneItem._edgeToEdge
+                 && width > 1 && height > 1
+
+        Rectangle {
+            id: paneShadowSource
+            anchors.fill: parent
+            radius: paneItem.cornerRadius
+            color: AppPalette.headerBg
+            visible: false
+        }
+
+        MultiEffect {
+            anchors.fill: paneShadowSource
+            source: paneShadowSource
+            shadowEnabled: true
+            shadowColor: AppPalette.shadow0
+            shadowBlur: 1.0
+            blurMax: paneItem.shadowSize
+            shadowOpacity: paneItem.shadowOpacity
+        }
+    }
+
     Rectangle {
             id: paneSurface
             anchors.fill: parent
@@ -121,18 +161,15 @@ Item {
             anchors.rightMargin: paneItem._rightInset
             anchors.bottomMargin: paneItem._bottomInset
             radius: paneItem.cornerRadius
-            color: paneItem.isModeSelecting ? "#111827" : "#09111F"
+            color: "transparent"
             border.width: store.editableMode ? 1 : 0
             border.color: paneItem.isModeSelecting ? AppPalette.text : paneItem.paneData.color
 
-            PaneContentLoader {
+            KTutorialAnchor { key: "workspace.pane." + Rules.normalizedPaneMode(paneItem.paneData.mode) }
+
+            Item {
+                id: paneCanvas
                 anchors.fill: parent
-                paneData: paneItem.paneData
-                leafId: paneItem.leafId
-                rotateEnabled: paneItem.paneRotateEnabled
-                workspaceRoot: paneItem.workspaceItem
-                visible: !paneItem.isModeSelecting
-                active: paneItem.visible && !paneItem.isModeSelecting
                 z: 3
 
                 layer.enabled: paneItem.cornerRadius > 0
@@ -146,6 +183,21 @@ Item {
                             radius: paneItem.cornerRadius
                         }
                     }
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: paneItem.isModeSelecting ? "#111827" : "#09111F"
+                }
+
+                PaneContentLoader {
+                    anchors.fill: parent
+                    paneData: paneItem.paneData
+                    leafId: paneItem.leafId
+                    rotateEnabled: paneItem.paneRotateEnabled
+                    workspaceRoot: paneItem.workspaceItem
+                    visible: !paneItem.isModeSelecting
+                    active: paneItem.visible && !paneItem.isModeSelecting
                 }
             }
 

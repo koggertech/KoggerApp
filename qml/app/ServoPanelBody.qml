@@ -137,11 +137,14 @@ Column {
         var g = deviceTopology.groupForDevice(d)
         if (!g)
             return ""
+        var detail = ""
         if (g.portName && g.portName.length > 0)
-            return g.baudrate > 0 ? g.portName + " · " + g.baudrate : g.portName
-        if (g.address && g.address.length > 0)
-            return g.destinationPort > 0 ? g.address + ":" + g.destinationPort : g.address
-        return ""
+            detail = g.baudrate > 0 ? g.portName + " · " + g.baudrate : g.portName
+        else if (g.address && g.address.length > 0)
+            detail = g.destinationPort > 0 ? g.address + ":" + g.destinationPort : g.address
+        if (!g.customName || !g.customName.length)
+            return detail
+        return detail.length > 0 ? g.customName + " · " + detail : g.customName
     }
 
     readonly property string _linkLabel: _linkLabelFor(dev)
@@ -258,10 +261,18 @@ Column {
     width: baseW
     spacing: Tokens.spaceMd
 
+    PanelEmptyNote {
+        visible: !body.dev
+        width: parent.width
+        text: qsTr("No servo device")
+    }
+
     KIsland {
+        visible: !!body.dev
+
         KIslandRow {
-            label: body.dev ? body._devLabel(body.dev) : qsTr("No servo device")
-            labelColor: body.dev ? AppPalette.textStrong : AppPalette.textMuted
+            label: body._devLabel(body.dev)
+            labelColor: AppPalette.textStrong
             caption: (body.dev && body._linkLabel.length > 0) ? qsTr("On link %1").arg(body._linkLabel) : ""
         }
 

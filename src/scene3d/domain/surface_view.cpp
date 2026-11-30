@@ -4,10 +4,8 @@
 #include "text_renderer.h"
 #include <cmath>
 #include <algorithm>
-#include <QFile>
-#include <QDir>
-#include <QFileInfo>
-#include <QUrl>
+#include <utility>
+#include <tuple>
 #include "math_defs.h"
 #include "themes.h"
 
@@ -18,6 +16,40 @@ constexpr float kIsoLabelTargetPx = 16.0f;
 constexpr float kIsoLabelSpacingPx = 160.0f;
 constexpr float kIsoLabelAdvanceRatio = 0.80f;
 constexpr float kIsoLabelOverlapGapPx = 2.0f;
+constexpr float kIsoLineWidthPx = 1.0f;
+constexpr float kIsoCasingWidthPx = 1.0f;
+constexpr float kIsoCasingTint = 0.30f;
+constexpr float kIsoLabelCasingRatio = 0.07f;
+
+const QVector3D kIsoInkColor(0.10f, 0.11f, 0.13f);
+const QVector3D kIsoCasingColor(1.0f, 1.0f, 1.0f);
+
+const QVector2D kIsoLabelCasingOffsets[] = {
+    QVector2D( 1.0f,  0.0f),
+    QVector2D(-1.0f,  0.0f),
+    QVector2D( 0.0f,  1.0f),
+    QVector2D( 0.0f, -1.0f)
+};
+
+QVector<TextRenderer::Text3DItem> offsetLabelBatch(const QVector<TextRenderer::Text3DItem>& src,
+                                                   const QVector2D& localOffset,
+                                                   float unit)
+{
+    QVector<TextRenderer::Text3DItem> out;
+    out.reserve(src.size());
+
+    for (const auto& item : src) {
+        const QVector3D along = item.dir.normalized();
+        const QVector3D across(-along.y(), along.x(), 0.0f);
+        const float amount = item.scale * unit;
+
+        TextRenderer::Text3DItem shifted = item;
+        shifted.pos += along * (localOffset.x() * amount) + across * (localOffset.y() * amount);
+        out.append(shifted);
+    }
+
+    return out;
+}
 
 } // namespace
 
@@ -102,6 +134,42 @@ QVector<QVector3D> SurfaceView::SurfaceViewRenderImplementation::normalizeNormal
 QVector<QVector3D> SurfaceView::SurfaceViewRenderImplementation::buildTileNormals(const SurfaceTile& tile) const
 {
     return normalizeNormals(buildTileNormalSums(tile));
+}
+
+float SurfaceView::SurfaceViewRenderImplementation::depthRangeMin() const
+{
+    return std::isfinite(maxZ_) && std::isfinite(minZ_) && maxZ_ >= minZ_ ? -maxZ_ : 0.0f;
+}
+
+float SurfaceView::SurfaceViewRenderImplementation::depthRangeMax() const
+{
+    return std::isfinite(maxZ_) && std::isfinite(minZ_) && maxZ_ >= minZ_ ? -minZ_ : 0.0f;
+}
+
+QVector3D SurfaceView::SurfaceViewRenderImplementation::samplePalette(float norm) const
+{
+    constexpr size_t kStride = 4;
+    const int entryCount = static_cast<int>(isoPalette_.size() / kStride);
+    if (entryCount <= 0) {
+        return kIsoCasingColor;
+    }
+
+    const float texel = qBound(0.0f,
+                               qBound(0.0f, norm, 1.0f) * static_cast<float>(entryCount) - 0.5f,
+                               static_cast<float>(entryCount - 1));
+    const float base = std::floor(texel);
+    const int i0 = static_cast<int>(base);
+    const int i1 = qMin(i0 + 1, entryCount - 1);
+    const float t = texel - base;
+
+    auto entryAt = [this](int i) {
+        const size_t offset = static_cast<size_t>(i) * kStride;
+        return QVector3D(float(isoPalette_[offset])     / 255.0f,
+                         float(isoPalette_[offset + 1]) / 255.0f,
+                         float(isoPalette_[offset + 2]) / 255.0f);
+    };
+
+    return entryAt(i0) * (1.0f - t) + entryAt(i1) * t;
 }
 
 void SurfaceView::SurfaceViewRenderImplementation::rebuildSeamlessTileNormals(const QHash<TileKey, SurfaceTile>& tiles,
@@ -300,87 +368,6 @@ GLuint SurfaceView::takeSurfaceColorTableToDelete()
     return retVal;
 }
 
-void SurfaceView::setLlaRef(LLARef llaRef)
-{
-    llaRef_ = llaRef;
-}
-
-bool SurfaceView::saveVerticesToFile(const QString &path)
-{
-    auto* r = RENDER_IMPL(SurfaceView);
-    if (!r) {
-        qWarning() << "SurfaceView::saveVerticesToFile: no render impl";
-        return false;
-    }
-
-#ifdef Q_OS_ANDROID
-    const QString filePath = path;
-#else
-    QString filePath = QUrl(path).toLocalFile();
-    if (filePath.isEmpty())
-        filePath = path;
-#endif
-
-    if (filePath.isEmpty()) {
-        qWarning() << "SurfaceView::saveVerticesToFile: empty path";
-        return false;
-    }
-
-    QDir().mkpath(QFileInfo(filePath).absolutePath());
-
-    QFile file(filePath);
-    if (!file.open(QFile::WriteOnly | QFile::Text)) {
-        qWarning() << "Failed to open file for writing:" << filePath;
-        return false;
-    }
-
-    QTextStream out(&file);
-    out.setLocale(QLocale::c());
-    out.setRealNumberNotation(QTextStream::FixedNotation);
-    out.setRealNumberPrecision(8);
-    out << "lat,lon,alt,x,y,z\n";
-
-    for (auto it = r->tiles_.cbegin(); it != r->tiles_.cend(); ++it) {
-        const SurfaceTile& tile = it.value();
-        if (!tile.getIsInited())
-            continue;
-
-        const QVector<QVector3D>& verts = tile.getHeightVerticesCRef();
-        const QVector<HeightType>& marks = tile.heightMarkVertices_;
-
-        if (verts.isEmpty() || marks.isEmpty())
-            continue;
-
-
-        const QVector3D& v = verts[0]; // левая верхняя вершина (0,0) => idx = 0
-        if (marks[0] == HeightType::kUndefined) {
-            continue;
-        }
-
-        if (!std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z())) {
-            continue;
-        }
-
-        double lat = std::numeric_limits<double>::quiet_NaN();
-        double lon = std::numeric_limits<double>::quiet_NaN();
-
-        if (llaRef_.isInit) {
-            NED ned(v.x(), v.y(), v.z());
-            LLA lla(&ned, &llaRef_);
-            if (std::isfinite(lla.latitude) && std::isfinite(lla.longitude)) {
-                lat = lla.latitude;
-                lon = lla.longitude;
-            }
-        }
-
-        out << lat << "," << lon << "," << v.z() << ","
-            << v.x() << "," << v.y() << "," << v.z() << "\n";
-    }
-
-    file.close();
-    return true;
-}
-
 bool SurfaceView::trySetMosaicTextureId(const TileKey &key, GLuint texId)
 {
     if (auto* r = RENDER_IMPL(SurfaceView); r) {
@@ -472,6 +459,14 @@ void SurfaceView::setSurfaceColorTableTextureId(GLuint textureId)
     }
 }
 
+void SurfaceView::setBandedColors(bool state)
+{
+    if (auto* r = RENDER_IMPL(SurfaceView); r && r->bandedColors_ != state) {
+        r->bandedColors_ = state;
+        Q_EMIT changed();
+    }
+}
+
 void SurfaceView::setIVisible(bool state)
 {
     auto* r = RENDER_IMPL(SurfaceView);
@@ -545,11 +540,12 @@ void SurfaceView::clear()
     //r->maxZ_ = std::numeric_limits<float>::lowest();
     //r->colorIntervalsSize_ = -1;
 
-    surfaceColorTableToAppend_.clear();
+    surfaceColorTableToAppend_ = r->isoPalette_;
 
     r->lastLeftLine_.clear();
     r->lastRightLine_.clear();
     r->lastTraceEpoch_ = -1;
+    r->updateBounds();
 
     Q_EMIT changed();
     Q_EMIT boundsChanged();
@@ -690,7 +686,6 @@ void SurfaceView::setMinZ(float minZ)
 {
     if (auto* r = RENDER_IMPL(SurfaceView); r) {
         r->minZ_ = minZ;
-        rebuildIsobathLabels();
         Q_EMIT changed();
     }
 }
@@ -717,6 +712,10 @@ void SurfaceView::setSurfaceStep(float surfaceStep)
 void SurfaceView::setTextureTask(const std::vector<uint8_t> &textureTask)
 {
     surfaceColorTableToAppend_ = textureTask;
+
+    if (auto* r = RENDER_IMPL(SurfaceView); r) {
+        r->isoPalette_ = textureTask;
+    }
 
     Q_EMIT changed();
 }
@@ -793,9 +792,6 @@ void SurfaceView::rebuildIsobathLabels()
     if (!std::isfinite(r->surfaceStep_) || r->surfaceStep_ <= 1e-6f) {
         return;
     }
-    if (!std::isfinite(r->minZ_)) {
-        return;
-    }
     if (r->tiles_.isEmpty()) {
         return;
     }
@@ -804,9 +800,6 @@ void SurfaceView::rebuildIsobathLabels()
     }
 
     const float lineStep = r->surfaceStep_;
-    const int levelCount = r->colorIntervalsSize_;
-    const float minZ = r->minZ_;
-    const float maxZ = minZ + (levelCount - 1) * lineStep;
 
     QVector<IsoLabel> candidates;
     candidates.reserve(r->tiles_.size() * 4);
@@ -832,19 +825,17 @@ void SurfaceView::rebuildIsobathLabels()
             return;
         }
 
-        const float triMin = std::min(A.z(), std::min(B.z(), C.z()));
-        const float triMax = std::max(A.z(), std::max(B.z(), C.z()));
-        if (triMax < minZ - kmath::fltEps || triMin > maxZ + kmath::fltEps) {
+        const float depthMin = -std::max(A.z(), std::max(B.z(), C.z()));
+        const float depthMax = -std::min(A.z(), std::min(B.z(), C.z()));
+        if (depthMax < 0.0f) {
             return;
         }
 
-        int lvlStart = int(std::floor((triMin - minZ) / lineStep));
-        int lvlEnd   = int(std::ceil((triMax - minZ) / lineStep));
-        if (lvlStart < 0) lvlStart = 0;
-        if (lvlEnd > levelCount - 1) lvlEnd = levelCount - 1;
+        const int lvlStart = std::max(0, int(std::ceil(depthMin / lineStep)));
+        const int lvlEnd   = int(std::floor(depthMax / lineStep));
 
         for (int lvl = lvlStart; lvl <= lvlEnd; ++lvl) {
-            const float level = minZ + lvl * lineStep;
+            const float level = -lvl * lineStep;
             QVector<QVector3D> ip;
             edgeIntersection(A, B, level, ip);
             edgeIntersection(B, C, level, ip);
@@ -864,8 +855,17 @@ void SurfaceView::rebuildIsobathLabels()
         }
     };
 
+    QVector<TileKey> orderedKeys;
+    orderedKeys.reserve(r->tiles_.size());
     for (auto it = r->tiles_.cbegin(); it != r->tiles_.cend(); ++it) {
-        const SurfaceTile& tile = it.value();
+        orderedKeys.append(it.key());
+    }
+    std::sort(orderedKeys.begin(), orderedKeys.end(), [](const TileKey& a, const TileKey& b) {
+        return std::tie(a.zoom, a.y, a.x) < std::tie(b.zoom, b.y, b.x);
+    });
+
+    for (const TileKey& key : std::as_const(orderedKeys)) {
+        const SurfaceTile& tile = *r->tiles_.constFind(key);
         if (!tile.getIsInited()) {
             continue;
         }
@@ -978,7 +978,7 @@ void SurfaceView::assignLabelLevels(const QVector<IsoLabel> &in, QVector<IsoLabe
         QVector<int> rejected;
         rejected.reserve(pending.size());
 
-        for (const int idx : pending) {
+        for (const int idx : std::as_const(pending)) {
             const IsoLabel& lbl = in[idx];
             const int isoKey = isoKeyOf(lbl);
             const int cx = int(std::floor(lbl.pos.x() * inv));
@@ -1029,6 +1029,7 @@ SurfaceView::SurfaceViewRenderImplementation::SurfaceViewRenderImplementation()
     colorIntervalsSize_(-1),
     iVis_(false),
     mVis_(false),
+    bandedColors_(false),
     labelStep_(100.0f),
     labelBaseSpacing_(6.0f),
     cameraDist_(10.0f),
@@ -1149,12 +1150,16 @@ void SurfaceView::SurfaceViewRenderImplementation::render(QOpenGLFunctions *ctx,
         if (shP->bind()) {
             shP->setUniformValue("matrix", mvp);
             shP->setUniformValue("shadowsEnabled", shadowsOn);
-            shP->setUniformValue("depthMin", minZ_);
+            shP->setUniformValue("depthMin", depthRangeMin());
+            shP->setUniformValue("depthMax", depthRangeMax());
+            shP->setUniformValue("bandedColors", bandedColors_);
             shP->setUniformValue("levelStep", surfaceStep_);
-            shP->setUniformValue("levelCount", colorIntervalsSize_);
             shP->setUniformValue("linePass", false);
-            shP->setUniformValue("lineColor", QVector3D(1.0f, 1.0f, 1.0f));
-            shP->setUniformValue("lineWidth", 1.0f);
+            shP->setUniformValue("lineColor", kIsoInkColor);
+            shP->setUniformValue("casingColor", kIsoCasingColor);
+            shP->setUniformValue("casingWidth", kIsoCasingWidthPx);
+            shP->setUniformValue("casingTint", kIsoCasingTint);
+            shP->setUniformValue("lineWidth", kIsoLineWidthPx);
             shP->setUniformValue("lightDir", shadow.lightDir);
             shP->setUniformValue("shadowAmbient", shadow.ambient);
             shP->setUniformValue("shadowIntensity", shadow.intensity);
@@ -1265,7 +1270,6 @@ void SurfaceView::SurfaceViewRenderImplementation::render(QOpenGLFunctions *ctx,
     if (iVis_ && !mVis_ && !isoLabels_.isEmpty()) {
         glDisable(GL_DEPTH_TEST);
         const QColor oldCol = TextRenderer::instance().getColor();
-        TextRenderer::instance().setColor(QColor::fromRgbF(1.0f, 1.0f, 1.0f));
 
         const float baseScale = (std::isfinite(cameraDist_) && cameraDist_ > 0.0f)
                                 ? cameraDist_ * 0.0015f
@@ -1365,6 +1369,7 @@ void SurfaceView::SurfaceViewRenderImplementation::render(QOpenGLFunctions *ctx,
 
         QVector<TextRenderer::Text3DItem> labelBatch;
         labelBatch.reserve(placed.size());
+        QMap<int, QVector<TextRenderer::Text3DItem>> casingByLevel;
 
         for (const auto& item : placed) {
             const int cx = int(std::floor(item.screenPos.x() * overlapInv));
@@ -1392,13 +1397,41 @@ void SurfaceView::SurfaceViewRenderImplementation::render(QOpenGLFunctions *ctx,
             }
 
             overlapGrid[qMakePair(cx, cy)].append(qMakePair(item.screenPos, item.radiusPx));
-            labelBatch.append(TextRenderer::Text3DItem{QStringView{item.label->text},
-                                                       item.scale,
-                                                       item.label->pos,
-                                                       item.label->dir});
+
+            const TextRenderer::Text3DItem entry{QStringView{item.label->text},
+                                                 item.scale,
+                                                 item.label->pos,
+                                                 item.label->dir};
+            labelBatch.append(entry);
+
+            const int levelKey = (surfaceStep_ > 0.0f)
+                                 ? static_cast<int>(std::lround(-(item.label->pos.z() - kLabelZShift) / surfaceStep_))
+                                 : 0;
+            casingByLevel[levelKey].append(entry);
         }
 
         if (!labelBatch.isEmpty()) {
+            const float casingUnit = static_cast<float>(TextRenderer::instance().getCharPixelHeight()) *
+                                     kIsoLabelCasingRatio;
+            const float depthMin = depthRangeMin();
+            const float depthSpan = qMax(depthRangeMax() - depthMin, 1e-4f);
+
+            for (auto it = casingByLevel.cbegin(); it != casingByLevel.cend(); ++it) {
+                const float depth = static_cast<float>(it.key()) * surfaceStep_;
+                const float norm = qBound(0.0f, (depth - depthMin) / depthSpan, 1.0f);
+                const QVector3D under = samplePalette(norm);
+                const QVector3D casingInk = kIsoCasingColor * (1.0f - kIsoCasingTint) + under * kIsoCasingTint;
+
+                TextRenderer::instance().setColor(QColor::fromRgbF(casingInk.x(), casingInk.y(), casingInk.z()));
+                for (const auto& offset : kIsoLabelCasingOffsets) {
+                    TextRenderer::instance().render3DBatch(offsetLabelBatch(it.value(), offset, casingUnit),
+                                                           ctx, mvp, shaderProgramMap);
+                }
+            }
+
+            TextRenderer::instance().setColor(QColor::fromRgbF(kIsoInkColor.x(),
+                                                               kIsoInkColor.y(),
+                                                               kIsoInkColor.z()));
             TextRenderer::instance().render3DBatch(labelBatch, ctx, mvp, shaderProgramMap);
         }
 

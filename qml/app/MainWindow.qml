@@ -22,11 +22,13 @@ ApplicationWindow {
     visible: true
     visibility: isMobilePlatform ? Window.FullScreen : Window.Windowed
     title: (core.fileTitle !== "" ? (core.fileTitle + " — KoggerApp, KOGGER") : qsTr("KoggerApp, KOGGER"))
+           + (controlServer.listening ? " · control :" + controlServer.port : "")
            + appUtils.instanceSuffix
     onActiveChanged: if (active) root.lastActiveWindow = root
 
     WorkspaceStore {
         id: workspaceStore
+        objectName: "workspaceStore"
 
         usblDeviceAvailable: appUsblEngine.hasDevice
         windowWidth: root.width
@@ -52,14 +54,32 @@ ApplicationWindow {
         id: appUsblEngine
         plan: appUsblPlan
         preferredDev: workspaceStore.activeDevice
+        exclusiveWith: appNodesEngine
     }
+    NodesStore {
+        id: appNodesStore
+        Component.onCompleted: load()
+    }
+    NodesWriter {
+        id: appNodesWriter
+        store: appNodesStore
+    }
+    NodesEngine {
+        id: appNodesEngine
+        store: appNodesStore
+        exclusiveWith: appUsblEngine
+    }
+    property string _nodesMode: "design"
+    readonly property var activeUsblEngine: appNodesEngine.running
+                                            || (!appUsblEngine.running && appNodesStore.hasSteps)
+                                            ? appNodesEngine : appUsblEngine
 
     // Читаем глобальные настройки при запуске (те же ключи, что сохраняет AppSettingsPage)
     Settings {
         id: startupSettings
         category: "main/ui"
         property int appTheme: 0
-        property int instrumentsGradeList: 0
+        property int instrumentsGradeList: 2
     }
     Settings {
         id: consoleVisibilitySettings
@@ -171,10 +191,10 @@ ApplicationWindow {
         NumberAnimation { duration: root._workspaceAnimMs; easing.type: Easing.OutCubic }
     }
 
-    readonly property real settingsInsetLeft: workspaceStore.settingsSide === "left"
-                                              ? _workspaceShiftProgress * workspaceStore.settingsPanelSizePx : 0
-    readonly property real settingsInsetRight: workspaceStore.settingsSide === "right"
-                                               ? _workspaceShiftProgress * workspaceStore.settingsPanelSizePx : 0
+    readonly property real settingsInsetLeft: settingsSidebar.shownSide === "left"
+                                              ? _workspaceShiftProgress * settingsSidebar.sideSwap * workspaceStore.settingsPanelSizePx : 0
+    readonly property real settingsInsetRight: settingsSidebar.shownSide === "right"
+                                               ? _workspaceShiftProgress * settingsSidebar.sideSwap * workspaceStore.settingsPanelSizePx : 0
     readonly property bool hotkeysPreviewMode: workspaceStore.settingsPanelOpen && workspaceStore.hotkeysRevealKey !== ""
     property bool hotkeysPreviewClosing: false
     property bool legacyPanelOpen: false
@@ -186,6 +206,8 @@ ApplicationWindow {
     readonly property bool hotkeysPreviewSticky: workspaceStore.settingsPanelOpen
                                                 && workspaceStore.settingsSubPageActive
                                                 && workspaceStore.settingsSubPageKind === "quickActions"
+    readonly property bool _hotActionsBesideSidebar: (hotkeysPreviewPinned || hotkeysPreviewSticky)
+                                                     && settingsSidebar.shownSide === "left"
     onHotkeysPreviewStickyChanged: {
         if (!hotActions)
             return
@@ -228,6 +250,13 @@ ApplicationWindow {
             return Qt.rect(-1, -1, 0, 0)
         return Qt.rect(profilesPopup.panelX, profilesPopup.panelY,
                        profilesPopup.expandedWidth, profilesPopup.expandedHeight)
+    }
+
+    readonly property rect autopilotPopupEffectiveBounds: {
+        if (!autopilotPopup.visible || !autopilotPopup.popupVisible)
+            return Qt.rect(-1, -1, 0, 0)
+        return Qt.rect(autopilotPopup.panelX, autopilotPopup.panelY,
+                       autopilotPopup.expandedWidth, autopilotPopup.expandedHeight)
     }
 
     function isValidUuidText(uuidValue) {
@@ -291,6 +320,17 @@ ApplicationWindow {
     // ESC priority — one layer per call, innermost first. Reorder to repriortize.
     // Layers 1–3 are gated by _activeLeafMode() so the focused pane's UI always wins.
     readonly property var _transientUiLayers: [
+        function() {
+            if (root._transientSweep)
+                return false
+            return tutorialOverlay.handleEscape()
+        },
+        function() {
+            if (!tutorialOffer.active)
+                return false
+            tutorialOffer.dismiss()
+            return true
+        },
         function() {  // HotkeysDialog (and other registered modal dialogs) — always wins.
             if (workspaceStore.activeHotkeysDialog
                     && typeof workspaceStore.activeHotkeysDialog.close === "function") {
@@ -299,7 +339,7 @@ ApplicationWindow {
             }
             return false
         },
-        function() {  // 2D-only: Plot2D right-click menu + contact dialog
+        function() {  // 2D-only: Plot2D contact dialog
             if (root._activeLeafMode() !== "2D") return false
             var p = root._activePlot2D()
             if (!p || !p.hasTransientUi) return false
@@ -330,6 +370,25 @@ ApplicationWindow {
             workspaceStore.closeModeSettingsPanel()
             return true
         },
+        function() {  // mission planner scenario owns Esc while active
+            if (typeof core === "undefined" || !core || !core.missionEditorActive) return false
+            return missionEditorOverlay.handleEscape(root._transientSweep)
+        },
+        function() {  // armed "set contact" mode — Esc disarms it
+            if (typeof core === "undefined" || !core || !core.contactPlacementArmed) return false
+            core.setContactPlacementArmed(false)
+            return true
+        },
+        function() {  // armed "go here" pick mode — Esc drops the pick, then disarms
+            if (typeof core === "undefined" || !core || !core.goToPlacementArmed) return false
+            var ctl = workspaceView.scene3dViewItem ? workspaceView.scene3dViewItem.missionRunController : null
+            if (ctl && ctl.goToPickValid) {
+                ctl.clearGoToPick()
+                return true
+            }
+            core.setGoToPlacementArmed(false)
+            return true
+        },
         function() {  // bottom-track edit palette — Esc closes it (resets tool)
             var toolActive = typeof core !== "undefined" && core && core.bottomTrackEditTool !== 0
             if (!workspaceStore.bottomTrackEditorOpen && !toolActive) return false
@@ -341,6 +400,11 @@ ApplicationWindow {
         function() {  // settings-profile palette — Esc closes it
             if (!workspaceStore.profilesPopupOpen) return false
             workspaceStore.profilesPopupOpen = false
+            return true
+        },
+        function() {  // autopilot card — Esc closes it
+            if (!workspaceStore.autopilotPopupOpen || root._transientSweep) return false
+            workspaceStore.autopilotPopupOpen = false
             return true
         },
         function() {  // console drawer — Esc closes it
@@ -403,10 +467,13 @@ ApplicationWindow {
         return handled
     }
 
+    property bool _transientSweep: false
+
     function closeAllTransientUi() {
         if (_closingTransientUi)
             return
         _closingTransientUi = true
+        _transientSweep = true
 
         for (var pass = 0; pass < _transientUiLayers.length; ++pass) {
             var handled = false
@@ -418,6 +485,7 @@ ApplicationWindow {
                 break
         }
 
+        _transientSweep = false
         _closingTransientUi = false
     }
 
@@ -830,7 +898,7 @@ ApplicationWindow {
             // shift so the area being uncovered during sidebar close
             // doesn't flash the ApplicationWindow default background.
             anchors.fill: parent
-            color: "#0B1220"
+            color: AppPalette.headerBg
         }
 
         DropArea {
@@ -926,22 +994,36 @@ ApplicationWindow {
             }
         }
 
+        KGlassBackdrop {
+            id: hotActionsGlass
+            x: hotActions.x
+            y: hotActions.y
+            width: hotActions.width
+            height: hotActions.height
+            z: hotActions.z - 0.5
+            source: workspaceView
+            maskItem: hotActions
+            visible: hotActions.visible
+        }
+
         HotActionsPanel {
             id: hotActions
+            glass: hotActionsGlass
 
-            visible: !workspaceStore.settingsPanelOpen
-                     && !workspaceStore.modeSettingsPanelOpen
-                     || hotkeysPreviewMode
-                     || hotkeysPreviewPinned
-                     || hotkeysPreviewSticky
-                     || workspaceStore.inputLocked
+            visible: (!workspaceStore.settingsPanelOpen
+                      && !workspaceStore.modeSettingsPanelOpen
+                      || hotkeysPreviewMode
+                      || hotkeysPreviewPinned
+                      || hotkeysPreviewSticky
+                      || workspaceStore.inputLocked)
+                     && !(typeof core !== "undefined" && core && core.missionEditorActive)
 
             anchors.left: parent.left
             anchors.top: parent.top
-            anchors.leftMargin: ((hotkeysPreviewPinned || hotkeysPreviewSticky) && workspaceStore.settingsSide === "left")
-                                ? Math.round(workspaceStore.settingsPanelSizePx * settingsSidebar.progress) + root.hotkeysPreviewGap
+            anchors.leftMargin: root._hotActionsBesideSidebar
+                                ? Math.max(8, Math.round(settingsSidebar.panelRect.x + settingsSidebar.panelRect.width) + root.hotkeysPreviewGap)
                                 : 8
-            anchors.topMargin: 8
+            anchors.topMargin: root._hotActionsBesideSidebar ? Math.round(settingsSidebar.panelRect.y) : 8
             z: workspaceStore.inputLocked
                ? ZOrder.inputLockPanel
                : hotkeysPreviewMode || hotkeysPreviewSticky || (workspaceStore.settingsPanelOpen && hotActions.expanded)
@@ -955,12 +1037,18 @@ ApplicationWindow {
             secondWindowButtonEnabled: workspaceStore.quickActionSecondWindowEnabled
             layoutEditing: root.hotkeysPreviewSticky
             bottomTrackEditorEnabled: workspaceStore.quickActionBottomTrackEnabled
+            contactEnabled: workspaceStore.quickActionContactEnabled
+            missionEnabled: workspaceStore.quickActionMissionEnabled
+            autopilotEnabled: workspaceStore.quickActionAutopilotEnabled
             profilesEnabled: workspaceStore.quickActionProfilesEnabled
+            nodesEnabled: workspaceStore.quickActionNodesEnabled
+            nodesRunning: appNodesEngine.running
             widgetsEnabled: workspaceStore.quickActionWidgetsEnabled
             consoleButtonEnabled: workspaceStore.quickActionConsoleEnabled
             powerOffEnabled: workspaceStore.quickActionPowerOffEnabled
             onPowerOffTriggered: powerOffOverlay.active = true
             inputLockEnabled: workspaceStore.quickActionInputLockEnabled
+            tutorialEnabled: workspaceStore.quickActionTutorialEnabled
             inputLocked: workspaceStore.inputLocked
             inputLockKeyHeld: mainLayer.inputLockKeyDown
             inputDeviceLabel: workspaceView.inputDeviceLabel
@@ -1084,6 +1172,13 @@ ApplicationWindow {
             function onWorkspaceSizeCommitRequested() {
                 workspaceResizeCommitTimer.restart()
             }
+
+            function onHotActionsExpandRequested(expanded) {
+                hotActions.layoutsMenuOpen = false
+                if (expanded && typeof core !== "undefined" && core)
+                    core.setActiveTransientUi(hotActions)
+                hotActions.expanded = expanded
+            }
         }
 
         Connections {
@@ -1128,9 +1223,14 @@ ApplicationWindow {
                      : workspaceStore.settingsSubPageKind === "uiSaving"     ? qsTr("UI Saving")
                      : workspaceStore.settingsSubPageKind === "tgc"          ? qsTr("TGC")
                      : workspaceStore.settingsSubPageKind === "csvExport"    ? qsTr("Export to CSV")
+                     : workspaceStore.settingsSubPageKind === "klfExport"    ? qsTr("Export to KLF")
+                     : workspaceStore.settingsSubPageKind === "surfaceExport" ? qsTr("Surface export")
                      : workspaceStore.settingsSubPageKind === "aimPanel"     ? qsTr("Information panel")
                      : workspaceStore.settingsSubPageKind === "console"      ? qsTr("Console")
                      : workspaceStore.settingsSubPageKind === "about"        ? qsTr("About")
+                     : workspaceStore.settingsSubPageKind === "controls"     ? qsTr("Controls")
+                     : workspaceStore.settingsSubPageKind === "tutorials"    ? qsTr("Tutorials")
+                     : workspaceStore.settingsSubPageKind === "autopilot"    ? qsTr("Autopilot")
                      : workspaceStore.settingsSubPageKind === "developer"    ? qsTr("Developer mode")
                      : workspaceStore.settingsSubPageKind === "license"      ? workspaceStore.licenseViewTitle
                      : workspaceStore.settingsSubPageKind === "createLayout" ? qsTr("Create layout")
@@ -1140,8 +1240,14 @@ ApplicationWindow {
             side: workspaceStore.settingsSide
             gearMode: "app"
             panelSizePx: workspaceStore.settingsPanelSizePx
+            glassSource: workspaceView
+            leftInnerGapExtra: workspaceStore.effectivePushContent ? 0 : Tokens.paneGapPx
             store: workspaceStore
             onCloseRequested: workspaceStore.settingsPanelOpen = false
+
+            showHelp: !workspaceStore.anySettingsSubPageActive
+                      && !(typeof core !== "undefined" && core && core.missionEditorActive)
+            onHelpRequested: if (typeof tutorial !== "undefined" && tutorial) tutorial.start("overview")
 
             showBack: workspaceStore.anySettingsSubPageActive
             onBackRequested: {
@@ -1161,9 +1267,14 @@ ApplicationWindow {
                      : workspaceStore.settingsSubPageKind === "uiSaving"   ? uiSavingSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "tgc"        ? tgcSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "csvExport"  ? csvExportSettingsTabComponent
+                     : workspaceStore.settingsSubPageKind === "klfExport"  ? klfExportSettingsTabComponent
+                     : workspaceStore.settingsSubPageKind === "surfaceExport" ? surfaceExportSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "aimPanel"   ? aimPanelSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "console"    ? consoleSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "about"      ? aboutPageComponent
+                     : workspaceStore.settingsSubPageKind === "controls"   ? controlsHelpPageComponent
+                     : workspaceStore.settingsSubPageKind === "tutorials"  ? tutorialsPageComponent
+                     : workspaceStore.settingsSubPageKind === "autopilot"  ? autopilotSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "developer"  ? developerSettingsTabComponent
                      : workspaceStore.settingsSubPageKind === "license"    ? licensePageComponent
                      : workspaceStore.settingsSubPageKind === "createLayout" ? layoutCreateTabComponent
@@ -1216,6 +1327,7 @@ ApplicationWindow {
             active: workspaceStore.globalPopupEnabled
             sourceComponent: GlobalPanePopup {
                 anchors.fill: parent
+                suppressed: workspaceStore.tutorialLayoutActive
                 store: workspaceStore
                 workspaceRoot: workspaceView
                 popupId: "global"
@@ -1241,21 +1353,45 @@ ApplicationWindow {
         BottomTrackEditPopup {
             id: btEditPopup
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.bottomTrackEditPopup   // поверх глобал/фуллскрин попапов
             store: workspaceStore
             popupId: "btEdit"
-            siblingBoundsList: [root.profilesPopupEffectiveBounds]
-            siblingIdList: ["profiles"]
+            glassSource: workspaceView
+            siblingBoundsList: [root.profilesPopupEffectiveBounds, root.autopilotPopupEffectiveBounds]
+            siblingIdList: ["profiles", "autopilot"]
         }
 
         ProfilesPopup {
             id: profilesPopup
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.profilesPopup
             store: workspaceStore
             popupId: "profiles"
-            siblingBoundsList: [root.btEditPopupEffectiveBounds]
-            siblingIdList: ["btEdit"]
+            glassSource: workspaceView
+            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.autopilotPopupEffectiveBounds]
+            siblingIdList: ["btEdit", "autopilot"]
+        }
+
+        AutopilotPopup {
+            id: autopilotPopup
+            anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
+            z: ZOrder.autopilotPopup
+            store: workspaceStore
+            popupId: "autopilot"
+            glassSource: workspaceView
+            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds]
+            siblingIdList: ["btEdit", "profiles"]
+        }
+
+        HelmIndicator {
+            cardOpen: workspaceStore.autopilotPopupOpen
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: Math.round(56 * AppPalette.appScale)
+            z: ZOrder.autopilotPopup
         }
 
         // One delegate per panel, of whichever KIND the def names. The Loader is the branch: a
@@ -1291,12 +1427,13 @@ ApplicationWindow {
                     DataWidgetPopup {
                         readonly property var _wdef: widgetSlot._wdef
                         anchors.fill: parent
+                        suppressed: workspaceStore.tutorialLayoutActive
                         store: workspaceStore
                         def: _wdef
                         popupVisible: !!_wdef && !_beingEdited && workspaceStore.widgetShown(_wdef.id)
                         popupId: _wdef ? "widget:" + _wdef.id : ""
-                        siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds]
-                        siblingIdList: ["btEdit", "profiles"]
+                        siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds, root.autopilotPopupEffectiveBounds]
+                        siblingIdList: ["btEdit", "profiles", "autopilot"]
                     }
                 }
 
@@ -1306,39 +1443,84 @@ ApplicationWindow {
         StandPanelPopup {
             id: standPanel
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.widgetPopup + workspaceStore.widgetStackRank(workspaceStore.standPanelId)
             store: workspaceStore
             def: workspaceStore.standPanelDef
             dev: workspaceStore.standDevice
             popupVisible: workspaceStore.standPanelShown
             popupId: "widget:" + workspaceStore.standPanelId
-            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds]
-            siblingIdList: ["btEdit", "profiles"]
+            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds, root.autopilotPopupEffectiveBounds]
+            siblingIdList: ["btEdit", "profiles", "autopilot"]
         }
 
         UsblNodesPopup {
             id: usblNodesPanel
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.widgetPopup + workspaceStore.widgetStackRank(workspaceStore.usblPanelId)
             store: workspaceStore
-            engine: appUsblEngine
+            engine: root.activeUsblEngine
+            network: appNodesStore
+            networkEngine: appNodesEngine
             def: workspaceStore.usblPanelDef
             popupVisible: workspaceStore.usblPanelShown
             popupId: "widget:" + workspaceStore.usblPanelId
-            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds]
-            siblingIdList: ["btEdit", "profiles"]
+            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds, root.autopilotPopupEffectiveBounds]
+            siblingIdList: ["btEdit", "profiles", "autopilot"]
+            onAntennaDiagRequested: function(address) { usblAntennaDiagPopup.openFor(address) }
+            onConfiguratorRequested: workspaceStore.nodesConfiguratorOpen = true
+        }
+
+        NodesFloatingWindow {
+            id: nodesWindow
+            anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
+            z: maximized ? ZOrder.nodesConfiguratorMaximized : ZOrder.nodesConfigurator
+            maxInsetTop: hotActions.visible ? hotActions.y + hotActions.barHeight + Tokens.spaceSm : 0
+            maxInsetLeft: settingsSidebar.shownSide === "left" && root._workspaceShouldShift ? workspaceStore.settingsPanelSizePx : 0
+            maxInsetRight: settingsSidebar.shownSide === "right" && root._workspaceShouldShift ? workspaceStore.settingsPanelSizePx : 0
+            maxInsetBottom: consoleDrawer.height
+            open: workspaceStore.nodesConfiguratorOpen
+            title: qsTr("Nodes-Configurator")
+            subtitle: appNodesStore.displayName + (appNodesStore.dirty ? " ●" : "")
+                      + (appNodesEngine.running ? "  ·  " + qsTr("running") : "")
+            onCloseRequested: workspaceStore.nodesConfiguratorOpen = false
+            onInteracted: appNodesStore.checkExternalChange()
+
+            Loader {
+                anchors.fill: parent
+                active: nodesWindow.open
+                asynchronous: true
+                sourceComponent: NodesConfigurator {
+                    active: nodesWindow.open && !nodesWindow.collapsed
+                    keysEnabled: nodesWindow.keysInside
+                    mode: root._nodesMode
+                    onModeChanged: root._nodesMode = mode
+                    store: appNodesStore
+                    engine: appNodesEngine
+                    writer: appNodesWriter
+                    workspaceStore: workspaceStore
+                }
+            }
+        }
+
+        UsblAntennaDiagPopup {
+            id: usblAntennaDiagPopup
+            store: workspaceStore
         }
 
         ServoPanelPopup {
             id: servoPanel
             anchors.fill: parent
+            suppressed: workspaceStore.tutorialLayoutActive
             z: ZOrder.widgetPopup + workspaceStore.widgetStackRank(workspaceStore.servoPanelId)
             store: workspaceStore
             def: workspaceStore.servoPanelDef
             popupVisible: workspaceStore.servoPanelShown
             popupId: "widget:" + workspaceStore.servoPanelId
-            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds]
-            siblingIdList: ["btEdit", "profiles"]
+            siblingBoundsList: [root.btEditPopupEffectiveBounds, root.profilesPopupEffectiveBounds, root.autopilotPopupEffectiveBounds]
+            siblingIdList: ["btEdit", "profiles", "autopilot"]
         }
 
         Connections {
@@ -1348,6 +1530,7 @@ ApplicationWindow {
                 fullscreenPanePopup.syncFromStore()
                 btEditPopup.syncFromStore()
                 profilesPopup.syncFromStore()
+                autopilotPopup.syncFromStore()
                 servoPanel.syncFromStore()
                 usblNodesPanel.syncFromStore()
                 standPanel.syncFromStore()
@@ -1432,6 +1615,23 @@ ApplicationWindow {
         }
 
         Component {
+            id: klfExportSettingsTabComponent
+
+            KlfExportSettingsTab {
+                store: workspaceStore
+                echograms: workspaceView.visibleEchograms
+            }
+        }
+
+        Component {
+            id: surfaceExportSettingsTabComponent
+
+            SurfaceExportSettingsTab {
+                store: workspaceStore
+            }
+        }
+
+        Component {
             id: consoleSettingsTabComponent
 
             ConsoleSettingsTab {
@@ -1443,6 +1643,30 @@ ApplicationWindow {
             id: aboutPageComponent
 
             AboutPage {
+                store: workspaceStore
+            }
+        }
+
+        Component {
+            id: controlsHelpPageComponent
+
+            ControlsHelpPage {
+                store: workspaceStore
+            }
+        }
+
+        Component {
+            id: tutorialsPageComponent
+
+            TutorialsSettingsPage {
+                store: workspaceStore
+            }
+        }
+
+        Component {
+            id: autopilotSettingsTabComponent
+
+            AutopilotSettingsTab {
                 store: workspaceStore
             }
         }
@@ -1497,6 +1721,8 @@ ApplicationWindow {
                 // on the ids.
                 usblPlan: appUsblPlan
                 usblEngine: appUsblEngine
+                nodesStore: appNodesStore
+                nodesEngine: appNodesEngine
             }
         }
 
@@ -1505,6 +1731,7 @@ ApplicationWindow {
 
             AppSettingsPage {
                 store: workspaceStore
+                usblPlan: appUsblPlan
                 targetPlot: workspaceView.primaryPlotItem
                 echograms: workspaceView.visibleEchograms
             }
@@ -1512,6 +1739,7 @@ ApplicationWindow {
 
         WorkspaceView {
             id: workspaceView
+            visible: !(typeof core !== "undefined" && core && core.missionEditorActive)
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -1520,8 +1748,20 @@ ApplicationWindow {
             anchors.rightMargin: root.settingsInsetRight
             anchors.bottomMargin: consoleDrawer.height
             store: workspaceStore
+            controlsAvoidRect: hotActions.visible ? Qt.rect(hotActions.x, hotActions.y, hotActions.width, hotActions.barHeight)
+                                                  : Qt.rect(0, 0, 0, 0)
             usblPlan: appUsblPlan
+            usblNetwork: appNodesStore
             secondaryPlotItem: secondaryContent ? secondaryContent.plot2DInstance : null
+        }
+
+        PlacementHint {
+            glassSource: workspaceView
+            anchors.horizontalCenter: workspaceView.horizontalCenter
+            anchors.bottom: workspaceView.bottom
+            anchors.bottomMargin: Tokens.spaceLg
+            maxWidth: workspaceView.width - Tokens.spaceXl * 2
+            visible: workspaceView.visible && text.length > 0
         }
 
         ConsolePanelDrawer {
@@ -1541,7 +1781,17 @@ ApplicationWindow {
         }
 
         NotificationsOverlay {
+            glassSource: missionEditorOverlay.progress >= 1 ? missionEditorOverlay.glassSurface : workspaceView
             hideImportant: workspaceStore.hideImportantNotifications
+            suppressed: tutorialOverlay.active
+            onSettingsPageRequested: function(kind) { workspaceStore.showSettingsSubPage(kind) }
+        }
+
+        TutorialOverlay {
+            id: tutorialOverlay
+            store: workspaceStore
+            onCloseTransientUiRequested: root.closeAllTransientUi()
+            onActiveChanged: if (!active) workspaceStore.leaveTutorialLayout()
         }
 
         FileOpeningOverlay { }
@@ -1551,6 +1801,13 @@ ApplicationWindow {
         PowerOffConfirmOverlay {
             id: powerOffOverlay
             onConfirmed: if (typeof core !== "undefined" && core) core.powerOffSystem()
+        }
+
+        MissionEditorOverlay {
+            id: missionEditorOverlay
+            anchors.fill: parent
+            z: ZOrder.missionEditor
+            workspaceRoot: workspaceView
         }
 
         MouseArea {
@@ -1583,6 +1840,7 @@ ApplicationWindow {
             function finish() {
                 welcomeSettings.welcomeShown = true
                 welcomeOverlay.visible = false
+                tutorialOffer.open()
             }
 
             MouseArea {
@@ -1684,6 +1942,10 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+
+        TutorialOfferOverlay {
+            id: tutorialOffer
         }
     }
 }

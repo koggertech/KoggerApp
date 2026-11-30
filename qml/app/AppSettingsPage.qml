@@ -8,6 +8,7 @@ import QtCore
 import kqml_types 1.0
 import controls
 import scene2d
+import "ExportPaths.js" as ExportPaths
 
 Column {
     id: root
@@ -15,10 +16,13 @@ Column {
     required property var store
     property var targetPlot: null
     property var echograms: []
+    property var usblPlan: null
 
     readonly property int instruments: theme ? theme.instrumentsGrade : 0
     readonly property real groupWidth: Math.max(0, width)
     readonly property color _bright: AppPalette.isDark ? "#FFFFFF" : AppPalette.text
+    readonly property var _helmCtl: (typeof helm !== "undefined") ? helm : null
+    readonly property bool _gamepadSupported: typeof gamepadMonitor !== "undefined" && !!gamepadMonitor && gamepadMonitor.supported
     readonly property color _shownFill:    Qt.rgba(0.98, 0.80, 0.08, AppPalette.isDark ? 0.14 : 0.20)
     readonly property color _shownHover:   Qt.rgba(0.98, 0.80, 0.08, AppPalette.isDark ? 0.24 : 0.30)
     readonly property color _shownPressed: Qt.rgba(0.98, 0.80, 0.08, AppPalette.isDark ? 0.32 : 0.38)
@@ -67,6 +71,80 @@ Column {
 
     // Inline toggle switch for parameter rows — same visual size as KSwitch's
     // indicator so all toggles in the app look identical and are easy to tap.
+    component RouteColorRow: Row {
+        id: colorRow
+        property string current: ""
+        signal picked(string color)
+        spacing: Math.round(6 * AppPalette.scale)
+
+        Repeater {
+            model: ["#3B82F6", "#22C55E", "#FACC15", "#F97316", "#EF4444", "#A855F7", "#FFFFFF", "#94A3B8"]
+            delegate: Rectangle {
+                required property string modelData
+                readonly property bool selected: colorRow.current.toUpperCase() === modelData
+                width: Math.round(24 * AppPalette.scale)
+                height: width
+                radius: width / 2
+                color: modelData
+                border.width: selected ? 3 : 1
+                border.color: selected ? AppPalette.textStrong : AppPalette.border
+
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -Math.round(3 * AppPalette.scale)
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: colorRow.picked(parent.modelData)
+                }
+            }
+        }
+    }
+
+    component HelmSliderRow: KIslandRow {
+        id: helmRow
+        property real from: 0
+        property real to: 1
+        property real stepSize: 0.05
+        property real value: 0
+        property real displayScale: 100
+        property string format: "%1%"
+        signal valueMoved(real value)
+        labelColor: root._bright
+        slotWidth: Math.round(200 * AppPalette.scale)
+
+        Item {
+            width: helmRow.slotWidth
+            height: Tokens.controlHMd
+
+            KSlider {
+                id: helmRowSlider
+                anchors.left: parent.left
+                anchors.right: helmRowValue.left
+                anchors.rightMargin: Tokens.spaceSm
+                anchors.verticalCenter: parent.verticalCenter
+                from: helmRow.from
+                to: helmRow.to
+                stepSize: helmRow.stepSize
+                onValueModified: function(val) { helmRow.valueMoved(val) }
+
+                Binding {
+                    target: helmRowSlider
+                    property: "value"
+                    value: helmRow.value
+                }
+            }
+            Text {
+                id: helmRowValue
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.round(52 * AppPalette.scale)
+                text: helmRow.format.arg(Math.round(helmRowSlider.value * helmRow.displayScale))
+                color: root._bright
+                font.pixelSize: Tokens.fontBase
+                horizontalAlignment: Text.AlignRight
+            }
+        }
+    }
+
     component SmallCheck: Item {
         id: sc
         property bool checked: false
@@ -120,18 +198,16 @@ Column {
     }
 
 
+    function openGamepadDialog() {
+        if (gamepadDialogLoader.item)
+            gamepadDialogLoader.item.open()
+        else
+            gamepadDialogLoader.active = true
+    }
+
     // URL helpers (for export/import paths)
     function localPath(value) {
-        if (!value) return ""
-        if (typeof value === "string") {
-            if (value.startsWith("file:///"))
-                return Qt.platform.os === "windows" ? value.slice(8) : value.slice(7)
-            if (value.startsWith("file://"))
-                return value.slice(7)
-            return value
-        }
-        var lp = value.toLocalFile ? value.toLocalFile() : ""
-        return lp.length ? lp : value.toString()
+        return ExportPaths.localPath(value)
     }
 
     function displayPath(value) {
@@ -174,15 +250,22 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Export")
-        description: qsTr("Export plot data as XTF, CSV (regular or complex) or USBL.")
+        iconSource: "qrc:/icons/ui/file_export.svg"
+        description: qsTr("Export the data to other formats. A format is listed once there is data for it.")
         stateStore: root.store
         stateKey: "app.export"
         collapsedByDefault: true
         contentSpacing: Tokens.spaceSm
 
+        readonly property bool hasUsbl: (typeof dataset !== "undefined" && dataset) ? dataset.hasUsblData : false
+        readonly property bool hasChart: (typeof dataset !== "undefined" && dataset) ? dataset.hasChartData : false
+        readonly property bool hasComplex: (typeof dataset !== "undefined" && dataset) ? dataset.hasComplexData : false
+
         function currentExportPath() {
             return root.store ? root.store.exportFolderSource : ""
         }
+
+        readonly property int klfEpochCount: (typeof core !== "undefined" && core) ? core.klfEpochIndexSize : 0
 
         // Path row
         Row {
@@ -254,7 +337,7 @@ Column {
 
         KIsland {
             KIslandRow {
-                label: qsTr("Export to CSV")
+                label: qsTr("To CSV")
                 chevron: true
                 interactive: true
                 toolTipText: qsTr("Open the CSV export tab")
@@ -262,23 +345,44 @@ Column {
             }
 
             KIslandRow {
-                label: qsTr("Export to XTF")
+                visible: exportGroup.hasChart || exportGroup.hasComplex
+                label: qsTr("To XTF")
                 interactive: true
                 onClicked: core.exportPlotAsXTF(exportGroup.currentExportPath())
             }
 
             KIslandRow {
+                visible: exportGroup.klfEpochCount > 0
+                label: qsTr("To KLF")
+                chevron: true
+                interactive: true
+                toolTipText: qsTr("Open the KLF export tab")
+                onClicked: if (root.store) root.store.openKlfExportSettings()
+            }
+
+            KIslandRow {
+                visible: exportGroup.hasComplex
                 label: qsTr("Complex signal to CSV")
                 interactive: true
                 onClicked: core.exportComplexToCSV(exportGroup.currentExportPath())
             }
 
             KIslandRow {
+                visible: exportGroup.hasUsbl
                 label: qsTr("USBL to CSV")
                 interactive: true
                 onClicked: core.exportUSBLToCSV(exportGroup.currentExportPath())
             }
+
+            KIslandRow {
+                visible: exportGroup.hasUsbl && !!(root.store && root.store.developerMode)
+                label: qsTr("USBL diagnostics to CSV")
+                toolTipText: qsTr("Only the antenna diagnostics reports, one row per report")
+                interactive: true
+                onClicked: core.exportUsblDiagToCSV(exportGroup.currentExportPath())
+            }
         }
+
     }
 
     // ── Интерфейс ─────────────────────────────────────────────────────────────
@@ -288,6 +392,7 @@ Column {
         preferredWidth: root.groupWidth
         id: interfaceGroup
         title: qsTr("Interface")
+        iconSource: "qrc:/icons/ui/adjustments_horizontal.svg"
         description: qsTr("Language, theme, UI scale and panel visibility.")
         stateStore: root.store
         stateKey: "app.preference"
@@ -526,6 +631,25 @@ Column {
             }
 
             KIslandRow {
+                label: qsTr("Controls")
+                chevron: true
+                interactive: true
+                toolTipText: qsTr("Navigation hints for the application")
+                onClicked: if (root.store) root.store.openControlsHelp()
+            }
+
+            KIslandRow {
+                id: tutorialsRow
+                label: qsTr("Tutorials")
+                chevron: true
+                interactive: true
+                toolTipText: qsTr("Step-by-step guides through the application")
+                onClicked: if (root.store) root.store.openTutorialsSettings()
+            }
+
+            KTutorialAnchor { key: "settings.tutorials"; target: tutorialsRow }
+
+            KIslandRow {
                 visible: Qt.platform.os !== "android"
                 label: qsTr("Key bindings")
                 chevron: true
@@ -538,6 +662,14 @@ Column {
                 chevron: true
                 interactive: true
                 onClicked: if (root.store) root.store.openQuickActionsSettings()
+            }
+
+            KIslandRow {
+                label: qsTr("Autopilot card")
+                chevron: true
+                interactive: true
+                toolTipText: qsTr("Buttons, panels, size and opacity of the autopilot card")
+                onClicked: if (root.store) root.store.openAutopilotSettings()
             }
 
             KIslandRow {
@@ -587,6 +719,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Workspace")
+        iconSource: "qrc:/icons/ui/layout.svg"
         description: qsTr("Workspace layouts and pane editing.")
         stateStore: root.store
         stateKey: "app.layoutPlacement"
@@ -672,6 +805,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Widget panels")
+        iconSource: "qrc:/icons/ui/stat-speed.svg"
         description: qsTr("On-scene data panels: grid size and drag-in widgets.")
         stateStore: root.store
         stateKey: "app.widgets"
@@ -842,6 +976,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Dataset")
+        iconSource: "qrc:/icons/ui/stack.svg"
         description: qsTr("Black-stripe filtering and sonar mount-point offset.")
         stateStore: root.store
         stateKey: "app.dataset"
@@ -885,7 +1020,7 @@ Column {
                             width: Math.round(93 * AppPalette.scale)
                             height: Tokens.controlHMd
                             from: 0; to: 100; stepSize: 1; value: 5
-                            onValueModified: function(v) { core.setFixBlackStripesForwardSteps(v) }
+                            onValueChanged: core.setFixBlackStripesForwardSteps(value)
                         }
 
                         KSpinBox {
@@ -895,13 +1030,13 @@ Column {
                             width: Math.round(93 * AppPalette.scale)
                             height: Tokens.controlHMd
                             from: 0; to: 100; stepSize: 1; value: 5
-                            onValueModified: function(v) { core.setFixBlackStripesBackwardSteps(v) }
+                            onValueChanged: core.setFixBlackStripesBackwardSteps(value)
                         }
 
                         KSwitch {
                             id: fixBlackStripesCheckButton
                             flat: true
-                            onToggled: core.setFixBlackStripesState(checked)
+                            onCheckedChanged: core.setFixBlackStripesState(checked)
                         }
                     }
                 }
@@ -931,9 +1066,9 @@ Column {
                             width: Math.round(93 * AppPalette.scale)
                             height: Tokens.controlHMd
                             from: -9999; to: 9999; stepSize: 50; value: 0
-                            onValueModified: function(v) {
+                            onValueChanged: {
                                 if (sonarOffsetCheckButton.checked)
-                                    dataset.setSonarOffset(v * 0.001, sonarOffsetValueY.value * 0.001, 0)
+                                    dataset.setSonarOffset(value * 0.001, sonarOffsetValueY.value * 0.001, 0)
                             }
                         }
 
@@ -944,16 +1079,16 @@ Column {
                             width: Math.round(93 * AppPalette.scale)
                             height: Tokens.controlHMd
                             from: -9999; to: 9999; stepSize: 50; value: 0
-                            onValueModified: function(v) {
+                            onValueChanged: {
                                 if (sonarOffsetCheckButton.checked)
-                                    dataset.setSonarOffset(sonarOffsetValueX.value * 0.001, v * 0.001, 0)
+                                    dataset.setSonarOffset(sonarOffsetValueX.value * 0.001, value * 0.001, 0)
                             }
                         }
 
                         KSwitch {
                             id: sonarOffsetCheckButton
                             flat: true
-                            onToggled: {
+                            onCheckedChanged: {
                                 if (checked) dataset.setSonarOffset(sonarOffsetValueX.value * 0.001, sonarOffsetValueY.value * 0.001, 0)
                                 else         dataset.setSonarOffset(0, 0, 0)
                                 core.setIsAttitudeExpected(checked)
@@ -973,7 +1108,7 @@ Column {
                 KSwitch {
                     id: zeroingPosButton
                     flat: true
-                    onToggled: core.setPosZeroing(checked)
+                    onCheckedChanged: core.setPosZeroing(checked)
                 }
             }
 
@@ -987,7 +1122,7 @@ Column {
                 KSwitch {
                     id: zeroingBottomTrackButton
                     flat: true
-                    onToggled: core.setBottomTrackZeroing(checked)
+                    onCheckedChanged: core.setBottomTrackZeroing(checked)
                 }
             }
 
@@ -1020,6 +1155,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Boat track")
+        iconSource: "qrc:/icons/ui/route.svg"
         description: qsTr("Vessel track displayed in the 3D scene.")
         stateStore: root.store
         stateKey: "app.boattrack"
@@ -1039,6 +1175,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Bottom Track")
+        iconSource: "qrc:/icons/ui/double_route.svg"
         description: qsTr("Bottom detection presets, thresholds and search window.")
         stateStore: root.store
         stateKey: "app.bottomtrack"
@@ -1078,6 +1215,11 @@ Column {
         }
 
         Component.onCompleted: refreshParams()
+
+        Connections {
+            target: root
+            function onTargetPlotChanged() { btGroup.refreshParams() }
+        }
 
         Item {
             id: btPresetHolder
@@ -1130,14 +1272,14 @@ Column {
                             width: btGroup.spinW
                             height: Tokens.controlHMd
                             from: 0; to: 300; stepSize: 10; value: 100; divisor: 100; decimals: 2
-                            onValueModified: function(v) { if (bottomTrackGainSlope.checked && root.targetPlot) root.targetPlot.setGainSlope(v / 100) }
+                            onValueChanged: btGroup.refreshParams()
                         }
 
                         KSwitch {
                             id: bottomTrackGainSlope
                             flat: true
                             checked: true
-                            onToggled: if (checked && root.targetPlot) root.targetPlot.setGainSlope(bottomTrackGainSlopeValue.value / 100)
+                            onCheckedChanged: btGroup.refreshParams()
                         }
                     }
                 }
@@ -1165,13 +1307,13 @@ Column {
                             width: btGroup.spinW
                             height: Tokens.controlHMd
                             from: 0; to: 200; stepSize: 5; value: 0; divisor: 100; decimals: 2
-                            onValueModified: function(v) { if (bottomTrackThreshold.checked && root.targetPlot) root.targetPlot.setThreshold(v / 100) }
+                            onValueChanged: btGroup.refreshParams()
                         }
 
                         KSwitch {
                             id: bottomTrackThreshold
                             flat: true
-                            onToggled: if (checked && root.targetPlot) root.targetPlot.setThreshold(bottomTrackThresholdValue.value / 100)
+                            onCheckedChanged: btGroup.refreshParams()
                         }
                     }
                 }
@@ -1199,13 +1341,13 @@ Column {
                             width: btGroup.spinW
                             height: Tokens.controlHMd
                             from: 1; to: 100; stepSize: 2; value: 1
-                            onValueModified: function(v) { if (bottomTrackWindow.checked && root.targetPlot) root.targetPlot.setWindowSize(v) }
+                            onValueChanged: btGroup.refreshParams()
                         }
 
                         KSwitch {
                             id: bottomTrackWindow
                             flat: true
-                            onToggled: if (checked && root.targetPlot) root.targetPlot.setWindowSize(bottomTrackWindowValue.value)
+                            onCheckedChanged: btGroup.refreshParams()
                         }
                     }
                 }
@@ -1233,13 +1375,13 @@ Column {
                             width: btGroup.spinW
                             height: Tokens.controlHMd
                             from: 0; to: 100; stepSize: 2; value: 10
-                            onValueModified: function(v) { if (bottomTrackVerticalGap.checked && root.targetPlot) root.targetPlot.setVerticalGap(v * 0.01) }
+                            onValueChanged: btGroup.refreshParams()
                         }
 
                         KSwitch {
                             id: bottomTrackVerticalGap
                             flat: true
-                            onToggled: if (checked && root.targetPlot) root.targetPlot.setVerticalGap(bottomTrackVerticalGapValue.value * 0.01)
+                            onCheckedChanged: btGroup.refreshParams()
                         }
                     }
                 }
@@ -1267,13 +1409,13 @@ Column {
                             width: btGroup.spinW
                             height: Tokens.controlHMd
                             from: 0; to: 200000; stepSize: 10; value: 0; divisor: 1000; decimals: 2
-                            onValueModified: function(v) { if (bottomTrackMinRange.checked && root.targetPlot) root.targetPlot.setRangeMin(v / 1000) }
+                            onValueChanged: btGroup.refreshParams()
                         }
 
                         KSwitch {
                             id: bottomTrackMinRange
                             flat: true
-                            onToggled: if (checked && root.targetPlot) root.targetPlot.setRangeMin(bottomTrackMinRangeValue.value / 1000)
+                            onCheckedChanged: btGroup.refreshParams()
                         }
                     }
                 }
@@ -1301,13 +1443,13 @@ Column {
                             width: btGroup.spinW
                             height: Tokens.controlHMd
                             from: 0; to: 200000; stepSize: 1000; value: 100000; divisor: 1000; decimals: 2
-                            onValueModified: function(v) { if (bottomTrackMaxRange.checked && root.targetPlot) root.targetPlot.setRangeMax(v / 1000) }
+                            onValueChanged: btGroup.refreshParams()
                         }
 
                         KSwitch {
                             id: bottomTrackMaxRange
                             flat: true
-                            onToggled: if (checked && root.targetPlot) root.targetPlot.setRangeMax(bottomTrackMaxRangeValue.value / 1000)
+                            onCheckedChanged: btGroup.refreshParams()
                         }
                     }
                 }
@@ -1349,6 +1491,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Isobaths")
+        iconSource: "qrc:/icons/ui/isobaths.svg"
         description: qsTr("Equal-depth contour lines on the surface.")
         stateStore: root.store
         stateKey: "app.isobaths"
@@ -1359,8 +1502,6 @@ Column {
         collapsedByDefault: true
 
         readonly property int ctrlW: Math.round(170 * AppPalette.scale)
-        property var exportSurfaceFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation) + "/KoggerApp/exports"
-        property string exportSurfacePathSource: core.defaultExportDirectory() + "/surface.csv"
 
         // Hotkey API — invoked from WorkspaceStore.applyIsobathsHotkey().
         function prevTheme() {
@@ -1376,46 +1517,6 @@ Column {
         function stepUp(step) {
             var d = step === undefined ? 1 : step
             for (var i = 0; i < d; ++i) isobathsSurfaceLineStepSizeSpinBox.increment()
-        }
-
-        function isoSourceUrl(value) {
-            if (!value) return ""
-            if (typeof value === "string") {
-                if (value.startsWith("file:///"))
-                    return Qt.platform.os === "windows" ? value.slice(8) : value.slice(7)
-                if (value.startsWith("file://"))
-                    return value.slice(7)
-                return value
-            }
-            var lp = value.toLocalFile ? value.toLocalFile() : ""
-            return lp.length ? lp : value.toString()
-        }
-        function isoDisplayUrl(value) {
-            var s = isoSourceUrl(value)
-            if (!s.length) return ""
-            try { return decodeURIComponent(s) } catch (e) { return s }
-        }
-        function isoEffectiveSource(displayText, storedSource) {
-            if (!displayText || !displayText.length) return ""
-            if (storedSource && displayText === isoDisplayUrl(storedSource)) return storedSource
-            return displayText
-        }
-        function currentExportSurfacePath() {
-            var p = isoSourceUrl(isoEffectiveSource(exportSurfacePathText.text, exportSurfacePathSource))
-            if (!p || p.length === 0)
-                p = core.defaultExportDirectory() + "/surface.csv"
-            return p
-        }
-        function hasInvalidFileName(p) {
-            var name = p.replace(/^.*[\\/]/, "")
-            if (name.length === 0) return true
-            return /[<>:"|?*\x00-\x1F]/.test(name)
-        }
-
-        Component.onCompleted: {
-            if (!exportSurfacePathSource || exportSurfacePathSource.length === 0)
-                exportSurfacePathSource = core.defaultExportDirectory() + "/surface.csv"
-            exportSurfacePathText.text = isoDisplayUrl(exportSurfacePathSource)
         }
 
         RowLayout {
@@ -1446,6 +1547,37 @@ Column {
             }
         }
 
+        Column {
+            width: parent.width
+            spacing: Tokens.spaceMd
+
+            Text { text: qsTr("Surface colouring:"); color: AppPalette.textSecond; font.pixelSize: Tokens.fontBase }
+            KTabBar {
+                id: isobathsColorModeTabBar
+                width: parent.width
+                fontPixelSize: Tokens.fontLg
+                property int mode: 0
+                options: [
+                    { label: qsTr("Gradient"), value: 0 },
+                    { label: qsTr("Bands"),    value: 1 }
+                ]
+                currentValue: mode
+                onValueSelected: function(v) { mode = v }
+                onModeChanged: IsobathsViewControlMenuController.setBandedColors(mode === 1)
+                Component.onCompleted: IsobathsViewControlMenuController.setBandedColors(mode === 1)
+                Settings { category: "scene3d/isobaths"; property alias isobathsColorMode: isobathsColorModeTabBar.mode }
+            }
+        }
+
+        KSwitch {
+            id: isobathsLegendSwitch
+            text: qsTr("Depth legend")
+            toolTipText: qsTr("Show the depth colour scale over the 3D scene")
+            width: parent.width
+            checked: root.store ? root.store.isobathsLegendVisible : true
+            onToggled: if (root.store) root.store.isobathsLegendVisible = checked
+        }
+
         RowLayout {
             width: parent.width
             spacing: Tokens.spaceMd
@@ -1462,7 +1594,7 @@ Column {
                 Layout.preferredWidth: isobathsGroup.ctrlW
                 from: 10; to: 1000; stepSize: 5; value: 100
                 editable: false
-                onValueModified: function(v) { IsobathsViewControlMenuController.onEdgeLimitChanged(v) }
+                onValueChanged: IsobathsViewControlMenuController.onEdgeLimitChanged(value)
                 Component.onCompleted: IsobathsViewControlMenuController.onEdgeLimitChanged(value)
                 Settings { category: "scene3d/isobaths"; property alias isobathsEdgeLimitSpinBox: isobathsEdgeLimitSpinBox.value }
             }
@@ -1482,11 +1614,11 @@ Column {
                 id: isobathsSurfaceLineStepSizeSpinBox
                 toolTipText: qsTr("Isobath interval — spacing between depth lines")
                 Layout.preferredWidth: isobathsGroup.ctrlW
-                from: 1; to: 200; stepSize: 1; value: 10
+                from: 2; to: 200; stepSize: 1; value: 10
                 divisor: 10; decimals: 1
                 editable: false
                 readonly property real realValue: value / 10
-                onValueModified: function(v) { IsobathsViewControlMenuController.onSetSurfaceLineStepSize(v / 10) }
+                onValueChanged: IsobathsViewControlMenuController.onSetSurfaceLineStepSize(value / 10)
                 Component.onCompleted: IsobathsViewControlMenuController.onSetSurfaceLineStepSize(realValue)
                 Settings { category: "scene3d/isobaths"; property alias isobathsSurfaceLineStepSizeSpinBox: isobathsSurfaceLineStepSizeSpinBox.value }
             }
@@ -1508,104 +1640,19 @@ Column {
                 Layout.preferredWidth: isobathsGroup.ctrlW
                 from: 5; to: 100; stepSize: 5; value: 10
                 editable: false
-                onValueModified: function(v) { IsobathsViewControlMenuController.onSetExtraWidth(v) }
+                onValueChanged: IsobathsViewControlMenuController.onSetExtraWidth(value)
                 Component.onCompleted: IsobathsViewControlMenuController.onSetExtraWidth(value)
                 Settings { category: "scene3d/isobaths"; property alias extraWidthSpinBox: extraWidthSpinBox.value }
             }
         }
 
-        RowLayout {
-            width: parent.width
-            spacing: Tokens.spaceMd
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Tokens.controlHMd
-                radius: Tokens.radiusMd
-                color: AppPalette.bg
-                border.width: exportSurfacePathText.activeFocus ? 1 : Tokens.cardBorderWidth
-                border.color: exportSurfacePathText.activeFocus ? AppPalette.accentBorder : AppPalette.border
-
-                TextInput {
-                    id: exportSurfacePathText
-                    activeFocusOnTab: true
-                    anchors.fill: parent
-                    anchors.leftMargin: Tokens.spaceMd
-                    anchors.rightMargin: Tokens.spaceMd
-                    TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: exportSurfacePathText.selectAll() }
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: AppPalette.text
-                    font.pixelSize: Tokens.fontBase
-                    clip: true
-
-                    Text {
-                        visible: !exportSurfacePathText.text.length
-                        text: qsTr("Enter path")
-                        color: AppPalette.textMuted
-                        font.pixelSize: Tokens.fontBase
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                }
+        KIsland {
+            KIslandRow {
+                label: qsTr("Surface export")
+                chevron: true
+                interactive: true
+                onClicked: if (root.store) root.store.openSurfaceExportSettings()
             }
-
-            KButton {
-                text: "..."
-                toolTipText: qsTr("Choose the surface .csv file")
-                Layout.fillWidth: false
-                Layout.preferredWidth: Tokens.controlHMd
-                Layout.maximumWidth: Tokens.controlHMd
-                Layout.preferredHeight: Tokens.controlHMd
-                horizontalPadding: 0
-                verticalPadding: 0
-                onClicked: {
-                    exportSurfaceFileDialog.currentFolder = isobathsGroup.exportSurfaceFolder
-                    exportSurfaceFileDialog.open()
-                }
-            }
-
-            FileDialog {
-                id: exportSurfaceFileDialog
-                title: qsTr("Select folder and set .csv file name")
-                currentFolder: isobathsGroup.exportSurfaceFolder
-                fileMode: FileDialog.SaveFile
-                nameFilters: ["CSV Files (*.csv)", "All Files (*)"]
-                defaultSuffix: "csv"
-                onCurrentFolderChanged: { isobathsGroup.exportSurfaceFolder = currentFolder }
-                onAccepted: {
-                    isobathsGroup.exportSurfaceFolder = exportSurfaceFileDialog.currentFolder
-                    isobathsGroup.exportSurfacePathSource = isobathsGroup.isoSourceUrl(selectedFile)
-                    if (!isobathsGroup.exportSurfacePathSource.toLowerCase().endsWith(".csv")) {
-                        isobathsGroup.exportSurfacePathSource += ".csv"
-                    }
-                    exportSurfacePathText.text = isobathsGroup.isoDisplayUrl(isobathsGroup.exportSurfacePathSource)
-                }
-            }
-
-            KButton {
-                text: qsTr("Export to CSV")
-                toolTipText: qsTr("Export the surface to CSV")
-                fontPixelSize: Tokens.fontLg
-                Layout.fillWidth: false
-                Layout.preferredWidth: isobathsGroup.ctrlW
-                Layout.maximumWidth: isobathsGroup.ctrlW
-                Layout.preferredHeight: Tokens.controlHMd
-                onClicked: {
-                    var p = isobathsGroup.currentExportSurfacePath()
-                    var hasN = typeof notifications !== "undefined" && notifications
-                    if (isobathsGroup.hasInvalidFileName(p)) {
-                        if (hasN) notifications.warning(qsTr("Invalid characters in file name"))
-                        return
-                    }
-                    var ok = Scene3DControlMenuController.onExportToCSVButtonClicked(p)
-                    if (hasN) {
-                        if (ok) notifications.info(qsTr("Surface exported to %1").arg(p), p)
-                        else    notifications.warning(qsTr("Surface export failed"))
-                    }
-                }
-            }
-
-            Settings { category: "main/export"; property alias exportSurfaceFolder:     isobathsGroup.exportSurfaceFolder }
-            Settings { category: "main/export"; property alias exportSurfaceFolderText: isobathsGroup.exportSurfacePathSource }
         }
 
         Loader {
@@ -1634,6 +1681,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Mosaic")
+        iconSource: "qrc:/icons/ui/side_scan.svg"
         description: qsTr("Side-scan mosaic visualisation.")
         stateStore: root.store
         stateKey: "app.mosaic"
@@ -1859,9 +1907,9 @@ Column {
                             toolTipText: qsTr("Left-side beam angle offset for the mosaic, °")
                             Layout.preferredWidth: mosaicGroup.ctrlW
                             from: -90; to: 90; stepSize: 1; value: 0
-                            onValueModified: function(v) {
-                                MosaicViewControlMenuController.onSetLAngleOffset(v)
-                                dataset.onSetLAngleOffset(v)
+                            onValueChanged: {
+                                MosaicViewControlMenuController.onSetLAngleOffset(value)
+                                dataset.onSetLAngleOffset(value)
                             }
                             Component.onCompleted: {
                                 MosaicViewControlMenuController.onSetLAngleOffset(value)
@@ -1875,9 +1923,9 @@ Column {
                             toolTipText: qsTr("Right-side beam angle offset for the mosaic, °")
                             Layout.preferredWidth: mosaicGroup.ctrlW
                             from: -90; to: 90; stepSize: 1; value: 0
-                            onValueModified: function(v) {
-                                MosaicViewControlMenuController.onSetRAngleOffset(v)
-                                dataset.onSetRAngleOffset(v)
+                            onValueChanged: {
+                                MosaicViewControlMenuController.onSetRAngleOffset(value)
+                                dataset.onSetRAngleOffset(value)
                             }
                             Component.onCompleted: {
                                 MosaicViewControlMenuController.onSetRAngleOffset(value)
@@ -1894,7 +1942,7 @@ Column {
                     toolTipText: qsTr("Show the current mosaic trace line")
                     checked: true
                     Layout.fillWidth: true
-                    onToggled: MosaicViewControlMenuController.onMeasLineVisibleChanged(checked)
+                    onCheckedChanged: MosaicViewControlMenuController.onMeasLineVisibleChanged(checked)
                     Component.onCompleted: MosaicViewControlMenuController.onMeasLineVisibleChanged(checked)
                     Settings { category: "scene3d/mosaic"; property alias mosaicTraceLine: mosaicTraceLine.checked }
                 }
@@ -2054,6 +2102,335 @@ Column {
     }
 
 
+    SettingsGroup {
+        id: usblLayerGroup
+        visible: !!(root.store && root.store.developerMode)
+        width: root.groupWidth
+        preferredWidth: root.groupWidth
+        title: qsTr("USBL")
+        iconSource: "qrc:/icons/ui/device-usbl.svg"
+        description: qsTr("Acoustic nodes and their tracks displayed in the 3D scene.")
+        stateStore: root.store
+        stateKey: "app.usbl"
+        headerActions: ShowIn3DAction {
+            active: root.store ? root.store.usblVisible : false
+            onClicked: if (root.store) root.store.usblVisible = !root.store.usblVisible
+        }
+        collapsedByDefault: true
+
+        readonly property int tabW: Math.round(150 * AppPalette.scale)
+        readonly property int spinW: Math.round(120 * AppPalette.scale)
+        readonly property bool antennaDiag: root.store ? root.store.usblAntennaDiag : true
+
+        Column {
+            width: parent.width
+            spacing: Tokens.spaceMd
+
+            Text {
+                width: parent.width
+                text: qsTr("In the 3D scene") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            KIsland {
+                KIslandRow {
+                    label: qsTr("Beacon tracks")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Draw each beacon's track as a continuous line, or as a dot at every fix")
+
+                    KTabBar {
+                        width: usblLayerGroup.tabW
+                        buttonHeight: Tokens.controlHMd
+                        fontPixelSize: Tokens.fontBase
+                        trackColor: AppPalette.bgDeep
+                        options: [
+                            { label: qsTr("Line"), value: false },
+                            { label: qsTr("Dots"), value: true }
+                        ]
+                        currentValue: !!(root.store && root.store.usblBeaconTrackDots)
+                        onValueSelected: function(v) { if (root.store) root.store.usblBeaconTrackDots = v }
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("USBL track")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Draw the acoustic head's own track as a continuous line, or as a dot at every fix")
+
+                    KTabBar {
+                        width: usblLayerGroup.tabW
+                        buttonHeight: Tokens.controlHMd
+                        fontPixelSize: Tokens.fontBase
+                        trackColor: AppPalette.bgDeep
+                        options: [
+                            { label: qsTr("Line"), value: false },
+                            { label: qsTr("Dots"), value: true }
+                        ]
+                        currentValue: !!(root.store && root.store.usblHeadTrackDots)
+                        onValueSelected: function(v) { if (root.store) root.store.usblHeadTrackDots = v }
+                    }
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: qsTr("In the USBL panel") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            KIsland {
+                KIslandRow {
+                    label: qsTr("Signal quality details")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Show the sync peak readings under each node's RSRQ in the USBL panel")
+                    interactive: true
+                    onClicked: usblSignalDetailsSwitch.click()
+
+                    KSwitch {
+                        id: usblSignalDetailsSwitch
+                        flat: true
+                        checked: root.store ? root.store.usblSignalDetails : true
+                        onToggled: if (root.store) root.store.usblSignalDetails = checked
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("Received message bytes")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Show the payload last received from each node in the USBL panel")
+                    interactive: true
+                    onClicked: usblMessageBytesSwitch.click()
+
+                    KSwitch {
+                        id: usblMessageBytesSwitch
+                        flat: true
+                        checked: root.store ? root.store.usblMessageBytes : true
+                        onToggled: if (root.store) root.store.usblMessageBytes = checked
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("Antenna diagnostics")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Show the array fit and the channel levels under each node in the USBL panel; click the line for the per-channel view")
+                    interactive: true
+                    onClicked: usblAntennaDiagSwitch.click()
+
+                    KSwitch {
+                        id: usblAntennaDiagSwitch
+                        flat: true
+                        checked: root.store ? root.store.usblAntennaDiag : true
+                        onToggled: if (root.store) root.store.usblAntennaDiag = checked
+                    }
+                }
+            }
+
+            Text {
+                width: parent.width
+                visible: usblLayerGroup.antennaDiag
+                text: qsTr("Antenna check thresholds") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            KIsland {
+                visible: usblLayerGroup.antennaDiag
+
+                KIslandRow {
+                    label: qsTr("Fit misfit above")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Antenna diagnostics: a misfit above this marks the antenna for a check")
+
+                    KSpinBox {
+                        id: usblDiagMisfitSpin
+                        width: usblLayerGroup.spinW
+                        height: Tokens.controlHMd
+                        from: 1; to: 500; stepSize: 1; divisor: 1000; decimals: 3
+                        onValueModified: function(v) { if (root.store) root.store.usblDiagMisfitMax = v / 1000 }
+                        Binding {
+                            target: usblDiagMisfitSpin
+                            property: "value"
+                            value: Math.round((root.store ? root.store.usblDiagMisfitMax : DataFieldCatalog.usblDiagDefaults().misfit) * 1000)
+                        }
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("Amplitude part above")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Antenna diagnostics: the share of the misfit from unequal channel amplitudes")
+
+                    KSpinBox {
+                        id: usblDiagAmpSpin
+                        width: usblLayerGroup.spinW
+                        height: Tokens.controlHMd
+                        from: 1; to: 500; stepSize: 1; divisor: 1000; decimals: 3
+                        onValueModified: function(v) { if (root.store) root.store.usblDiagAmpMax = v / 1000 }
+                        Binding {
+                            target: usblDiagAmpSpin
+                            property: "value"
+                            value: Math.round((root.store ? root.store.usblDiagAmpMax : DataFieldCatalog.usblDiagDefaults().amp) * 1000)
+                        }
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("Phase part above")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Antenna diagnostics: the share of the misfit from channel phases off a plane wave")
+
+                    KSpinBox {
+                        id: usblDiagPhaseSpin
+                        width: usblLayerGroup.spinW
+                        height: Tokens.controlHMd
+                        from: 1; to: 500; stepSize: 1; divisor: 1000; decimals: 3
+                        onValueModified: function(v) { if (root.store) root.store.usblDiagPhaseMax = v / 1000 }
+                        Binding {
+                            target: usblDiagPhaseSpin
+                            property: "value"
+                            value: Math.round((root.store ? root.store.usblDiagPhaseMax : DataFieldCatalog.usblDiagDefaults().phase) * 1000)
+                        }
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("Alt. margin below, dB")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Antenna diagnostics: how much worse the best other direction must fit than the reported one")
+
+                    KSpinBox {
+                        id: usblDiagAltSpin
+                        width: usblLayerGroup.spinW
+                        height: Tokens.controlHMd
+                        from: 0; to: 200; stepSize: 1; divisor: 10; decimals: 1
+                        onValueModified: function(v) { if (root.store) root.store.usblDiagAltMinDb = v / 10 }
+                        Binding {
+                            target: usblDiagAltSpin
+                            property: "value"
+                            value: Math.round((root.store ? root.store.usblDiagAltMinDb : DataFieldCatalog.usblDiagDefaults().altDb) * 10)
+                        }
+                    }
+                }
+
+                KIslandRow {
+                    label: qsTr("Channel level below, dB")
+                    labelColor: root._bright
+                    toolTipText: qsTr("Antenna diagnostics: a channel this far below the strongest is marked low, and 10 dB further down, dead")
+
+                    KSpinBox {
+                        id: usblDiagLevelSpin
+                        width: usblLayerGroup.spinW
+                        height: Tokens.controlHMd
+                        from: -300; to: 0; stepSize: 5; divisor: 10; decimals: 1
+                        onValueModified: function(v) { if (root.store) root.store.usblDiagLevelMinDb = v / 10 }
+                        Binding {
+                            target: usblDiagLevelSpin
+                            property: "value"
+                            value: Math.round((root.store ? root.store.usblDiagLevelMinDb : DataFieldCatalog.usblDiagDefaults().levelDb) * 10)
+                        }
+                    }
+                }
+            }
+
+            KButton {
+                visible: usblLayerGroup.antennaDiag
+                width: parent.width
+                fontPixelSize: Tokens.fontLg
+                text: qsTr("Defaults")
+                toolTipText: qsTr("Restore the default antenna diagnostics thresholds")
+                onClicked: if (root.store) root.store.resetUsblDiagThresholds()
+            }
+
+            Text {
+                width: parent.width
+                text: qsTr("Acoustic nodes") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            Text {
+                width: parent.width
+                visible: usblNodeRows.count === 0
+                text: qsTr("No acoustic nodes yet. Open a file containing beacon fixes, or add an address below.")
+                color: AppPalette.textMuted
+                font.pixelSize: Tokens.fontMd
+                wrapMode: Text.WordWrap
+            }
+
+            KIsland {
+                visible: usblNodeRows.count > 0
+
+                Repeater {
+                    id: usblNodeRows
+                    model: root.usblPlan ? root.usblPlan.nodes : []
+
+                    KIslandRow {
+                        required property var modelData
+                        label: qsTr("Address %1").arg(modelData.addr)
+                        labelColor: DataFieldCatalog.usblAddressColor(modelData.addr)
+                        caption: modelData.fromFile ? qsTr("detected in the opened file")
+                                                    : qsTr("from the interrogation plan")
+                        interactive: true
+                        onClicked: usblNodeSwitch.click()
+
+                        KSwitch {
+                            id: usblNodeSwitch
+                            flat: true
+                            checked: modelData.active !== false
+                            onToggled: {
+                                if (root.usblPlan)
+                                    root.usblPlan.toggleNode(modelData.id)
+                                checked = Qt.binding(function() { return modelData.active !== false })
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: Tokens.spaceSm
+                visible: usblAddableChips.count > 0
+
+                Text {
+                    width: parent.width
+                    text: qsTr("Add an address the plan does not name yet")
+                    color: AppPalette.textSecond
+                    font.pixelSize: Tokens.fontSm
+                    wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                    width: parent.width
+                    spacing: Tokens.spaceSm
+
+                    Repeater {
+                        id: usblAddableChips
+                        model: root.usblPlan ? root.usblPlan.addableAddresses : []
+
+                        KButton {
+                            required property var modelData
+
+                            width: Math.max(Tokens.controlHMd, implicitWidth)
+                            height: Tokens.controlHMd
+                            text: "+ " + modelData
+                            textColor: DataFieldCatalog.usblAddressColor(modelData)
+                            fontPixelSize: Tokens.fontSm
+                            toolTipText: qsTr("Add a node at address %1").arg(modelData)
+                            onClicked: if (root.usblPlan) root.usblPlan.addNodeAt(modelData)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ── 3D scene (map provider) ──────────────────────────────────────────────
 
     SettingsGroup {
@@ -2061,6 +2438,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Video")
+        iconSource: "qrc:/icons/ui/photo.svg"
         description: videoGroup.surfaces.length > 0 ? qsTr("Per-window video settings.") : ""
         stateStore: root.store
         stateKey: "app.video"
@@ -2112,6 +2490,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Echograms")
+        iconSource: "qrc:/icons/ui/ripple.svg"
         description: qsTr("Per-echogram display settings.")
         stateStore: root.store
         stateKey: "app.echograms"
@@ -2278,6 +2657,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("3D scene")
+        iconSource: "qrc:/icons/ui/3dcube.svg"
         description: qsTr("3D scene settings, map provider switching.")
         stateStore: root.store
         stateKey: "app.scene3d"
@@ -2720,31 +3100,11 @@ Column {
                         }
                     }
                 }
-
-                KIslandRow {
-                    label: qsTr("USBL beacons")
-                    labelColor: root._bright
-                    toolTipText: qsTr("Show the acoustic nodes and their tracks in the 3D scene")
-                    interactive: true
-                    onClicked: usblLayerSwitch.click()
-
-                    KSwitch {
-                        id: usblLayerSwitch
-                        flat: true
-                        checked: render3dSettings.usblLayerCheckButton
-                        onToggled: {
-                            render3dSettings.usblLayerCheckButton = checked
-                            if (typeof Scene3dToolBarController !== "undefined")
-                                Scene3dToolBarController.onUsblLayerVisibilityChanged(checked)
-                        }
-                    }
-                }
             }
 
             Settings {
                 id: render3dSettings
                 category: "scene3d/view"
-                property bool usblLayerCheckButton: true
                 property bool forceSingleZoomCheckButton: false
                 property bool syncLoupeCheckButton: false
                 property bool isNorthViewButton: false
@@ -2975,6 +3335,20 @@ Column {
                         }
                     }
                 }
+
+                KIslandRow {
+                    label: qsTr("Smooth follow")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: smoothFollowSwitch.click()
+
+                    KSwitch {
+                        id: smoothFollowSwitch
+                        flat: true
+                        checked: root.store.smoothFollowEnabled
+                        onToggled: root.store.smoothFollowEnabled = checked
+                    }
+                }
             }
 
             Text {
@@ -3045,6 +3419,7 @@ Column {
                 if (typeof Scene3dToolBarController !== "undefined") {
                     Scene3dToolBarController.onUseAngleLocationButtonChanged(root.store.useAngleEnabled)
                     Scene3dToolBarController.onNavigatorLocationButtonChanged(root.store.navigationViewEnabled)
+                    Scene3dToolBarController.onSmoothFollowChanged(root.store.smoothFollowEnabled)
                     Scene3dToolBarController.onTrackLastDataCheckButtonCheckedChanged(root.store.trackLastDataEnabled)
                     Scene3dToolBarController.onForceSingleZoomCheckedChanged(render3dSettings.forceSingleZoomCheckButton)
                     Scene3dToolBarController.onSyncLoupeVisibleChanged(render3dSettings.syncLoupeCheckButton)
@@ -3063,13 +3438,396 @@ Column {
                     Scene3dToolBarController.onCompassPosChanged(compassPosSpinBox.value)
                     Scene3dToolBarController.onCompassSizeChanged(compassSizeSpinBox.value)
                     Scene3dToolBarController.onScaleBarButtonChanged(render3dSettings.scaleBarCheckButton)
-                    Scene3dToolBarController.onUsblLayerVisibilityChanged(render3dSettings.usblLayerCheckButton)
+                    Scene3dToolBarController.onUsblLayerVisibilityChanged(root.store ? root.store.usblLayerActive : false)
                 }
                 if (typeof NavigationArrowControlMenuController !== "undefined") {
                     NavigationArrowControlMenuController.onVisibilityCheckBoxCheckedChanged(render3dSettings.navigationArrowCheckButton)
                     NavigationArrowControlMenuController.onSizeSpinBoxValueChanged(navigationArrowSizeSpinBox.value)
                     NavigationArrowControlMenuController.onRepresentationChanged(navigationArrowShapeCombo.currentIndex)
                 }
+            }
+        }
+    }
+
+    SettingsGroup {
+        id: missionRunGroup
+        visible: instruments >= 1
+        width: root.groupWidth
+        preferredWidth: root.groupWidth
+        title: qsTr("Vehicle mission")
+        iconSource: "qrc:/icons/ui/map_route.svg"
+        description: qsTr("The mission read from the autopilot, followed in the 3D scene while it runs.")
+        stateStore: root.store
+        stateKey: "app.missionrun"
+        headerActions: ShowIn3DAction {
+            active: root.store ? root.store.missionRunVisible : false
+            onClicked: if (root.store) root.store.missionRunVisible = !root.store.missionRunVisible
+        }
+        collapsedByDefault: true
+
+        Column {
+            width: parent.width
+            spacing: Tokens.spaceMd
+
+            Text {
+                width: parent.width
+                text: qsTr("In the 3D scene") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            KIsland {
+                KIslandRow {
+                    label: qsTr("Geofence")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunFenceSwitch.click()
+
+                    KSwitch {
+                        id: missionRunFenceSwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunShowFence : true
+                        onToggled: if (root.store) root.store.missionRunShowFence = checked
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Rally points")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunRallySwitch.click()
+
+                    KSwitch {
+                        id: missionRunRallySwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunShowRally : true
+                        onToggled: if (root.store) root.store.missionRunShowRally = checked
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Vehicle home (H)")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunHomeSwitch.click()
+
+                    KSwitch {
+                        id: missionRunHomeSwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunShowHome : true
+                        onToggled: if (root.store) root.store.missionRunShowHome = checked
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Line from the boat to the target")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunLineSwitch.click()
+
+                    KSwitch {
+                        id: missionRunLineSwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunShowVehicleLine : true
+                        onToggled: if (root.store) root.store.missionRunShowVehicleLine = checked
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Point numbers")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunLabelsSwitch.click()
+
+                    KSwitch {
+                        id: missionRunLabelsSwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunShowLabels : true
+                        onToggled: if (root.store) root.store.missionRunShowLabels = checked
+                    }
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: qsTr("Route lines") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            KIsland {
+                KIslandRow {
+                    label: qsTr("Ahead")
+                    labelColor: root._bright
+                    stacked: true
+
+                    RouteColorRow {
+                        current: root.store ? root.store.missionRunAheadColor : ""
+                        onPicked: function(color) { if (root.store) root.store.missionRunAheadColor = color }
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Current leg")
+                    labelColor: root._bright
+                    stacked: true
+
+                    RouteColorRow {
+                        current: root.store ? root.store.missionRunCurrentColor : ""
+                        onPicked: function(color) { if (root.store) root.store.missionRunCurrentColor = color }
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Flown")
+                    labelColor: root._bright
+                    stacked: true
+
+                    RouteColorRow {
+                        current: root.store ? root.store.missionRunDoneColor : ""
+                        onPicked: function(color) { if (root.store) root.store.missionRunDoneColor = color }
+                    }
+                }
+                KIslandRow {
+                    id: missionRunRouteWidthSliderRow
+                    label: qsTr("Line width")
+                    labelColor: root._bright
+                    slotWidth: Math.round(200 * AppPalette.scale)
+
+                    Item {
+                        width: missionRunRouteWidthSliderRow.slotWidth
+                        height: Tokens.controlHMd
+
+                        KSlider {
+                            id: missionRunRouteWidthSlider
+                            anchors.left: parent.left
+                            anchors.right: missionRunRouteWidthValue.left
+                            anchors.rightMargin: Tokens.spaceSm
+                            anchors.verticalCenter: parent.verticalCenter
+                            from: 1; to: 8; stepSize: 0.5
+                            value: root.store ? root.store.missionRunRouteWidth : 2.5
+                            onValueModified: function(val) { if (root.store) root.store.missionRunRouteWidth = val }
+                        }
+                        Text {
+                            id: missionRunRouteWidthValue
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.round(44 * AppPalette.scale)
+                            text: qsTr("%1 px").arg(missionRunRouteWidthSlider.value.toFixed(1))
+                            color: root._bright
+                            font.pixelSize: Tokens.fontBase
+                            horizontalAlignment: Text.AlignRight
+                        }
+                    }
+                }
+                KIslandRow {
+                    id: missionRunCurrentWidthSliderRow
+                    label: qsTr("Current leg width")
+                    labelColor: root._bright
+                    slotWidth: Math.round(200 * AppPalette.scale)
+
+                    Item {
+                        width: missionRunCurrentWidthSliderRow.slotWidth
+                        height: Tokens.controlHMd
+
+                        KSlider {
+                            id: missionRunCurrentWidthSlider
+                            anchors.left: parent.left
+                            anchors.right: missionRunCurrentWidthValue.left
+                            anchors.rightMargin: Tokens.spaceSm
+                            anchors.verticalCenter: parent.verticalCenter
+                            from: 1; to: 8; stepSize: 0.5
+                            value: root.store ? root.store.missionRunCurrentWidth : 3.5
+                            onValueModified: function(val) { if (root.store) root.store.missionRunCurrentWidth = val }
+                        }
+                        Text {
+                            id: missionRunCurrentWidthValue
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.round(44 * AppPalette.scale)
+                            text: qsTr("%1 px").arg(missionRunCurrentWidthSlider.value.toFixed(1))
+                            color: root._bright
+                            font.pixelSize: Tokens.fontBase
+                            horizontalAlignment: Text.AlignRight
+                        }
+                    }
+                }
+            }
+
+            KButton {
+                width: parent.width
+                fontPixelSize: Tokens.fontLg
+                text: qsTr("Defaults")
+                onClicked: if (root.store) root.store.resetMissionRunView()
+            }
+
+            Text {
+                width: parent.width
+                text: qsTr("Behaviour") + ":"
+                color: AppPalette.textSecond
+                font.pixelSize: Tokens.fontBase
+                topPadding: Tokens.spaceXs
+            }
+
+            KIsland {
+                KIslandRow {
+                    label: qsTr("Read the mission automatically")
+                    caption: qsTr("When the vehicle connects and when its mission changes. Off: read it by hand from the editor or the autopilot card")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunReadSwitch.click()
+
+                    KSwitch {
+                        id: missionRunReadSwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunReadAutomatically : true
+                        onToggled: if (root.store) root.store.missionRunReadAutomatically = checked
+                    }
+                }
+                KIslandRow {
+                    label: qsTr("Start an uploaded mission from its beginning")
+                    caption: qsTr("After an upload outside Auto the vehicle's current item is reset, so Auto starts at the first point instead of the item number left from an earlier run")
+                    labelColor: root._bright
+                    interactive: true
+                    onClicked: missionRunRestartSwitch.click()
+
+                    KSwitch {
+                        id: missionRunRestartSwitch
+                        flat: true
+                        checked: root.store ? root.store.missionRunRestartAfterUpload : true
+                        onToggled: if (root.store) root.store.missionRunRestartAfterUpload = checked
+                    }
+                }
+            }
+
+            KButton {
+                id: missionEditorButton
+                readonly property int _iconSize: Tokens.iconSm
+                width: parent.width
+                fontPixelSize: Tokens.fontLg
+                text: qsTr("Mission editor")
+                rightPadding: horizontalPadding + _iconSize + Tokens.spaceSm
+                leftPadding: rightPadding
+                onClicked: {
+                    if (root.store) root.store.settingsPanelOpen = false
+                    if (typeof core !== "undefined" && core) core.setMissionEditorActive(true)
+                }
+
+                Item {
+                    anchors.right: parent.right
+                    anchors.rightMargin: missionEditorButton.horizontalPadding
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: missionEditorButton._iconSize
+                    height: width
+
+                    Image {
+                        id: missionEditorIcon
+                        anchors.fill: parent
+                        source: "qrc:/icons/ui/external-link.svg"
+                        sourceSize.width: Math.max(1, Math.round(width * Screen.devicePixelRatio))
+                        sourceSize.height: Math.max(1, Math.round(height * Screen.devicePixelRatio))
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        visible: false
+                    }
+                    ColorOverlay {
+                        anchors.fill: missionEditorIcon
+                        source: missionEditorIcon
+                        color: missionEditorButton.contentItem.color
+                        smooth: true
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsGroup {
+        visible: instruments >= 1 && root._gamepadSupported && !!root._helmCtl
+        width: root.groupWidth
+        preferredWidth: root.groupWidth
+        title: qsTr("Gamepad")
+        iconSource: "qrc:/icons/ui/gamepad-generic.svg"
+        description: qsTr("Driving the boat from a gamepad.")
+        stateStore: root.store
+        stateKey: "app.gamepadhelm"
+        collapsedByDefault: true
+
+        Column {
+            width: parent.width
+            spacing: Tokens.spaceMd
+
+            KIsland {
+                KIslandRow {
+                    label: qsTr("Gamepad layout")
+                    labelColor: root._bright
+                    leading: KGamepadIcon {
+                        width: Math.round(22 * AppPalette.scale)
+                        height: width
+                        family: root._helmCtl ? root._helmCtl.padFamily : ""
+                        color: root._bright
+                    }
+                    chevron: true
+                    interactive: true
+                    toolTipText: qsTr("Controller test and which button does what")
+                    onClicked: root.openGamepadDialog()
+
+                    KBatteryLevel {
+                        readonly property var pad: root._gamepadSupported ? gamepadMonitor : null
+                        visible: !!pad && pad.connected && known
+                        percent: pad ? pad.batteryPercent : -1
+                        powerState: pad ? pad.batteryState : ""
+                        fontPixelSize: Tokens.fontBase
+                    }
+                }
+            }
+
+            Loader {
+                id: gamepadDialogLoader
+                visible: false
+                active: false
+                source: "qrc:/qml/settings/GamepadTestDialog.qml"
+                onLoaded: {
+                    item.store = root.store
+                    item.open()
+                }
+            }
+
+            KIsland {
+                HelmSliderRow {
+                    label: qsTr("Forward limit")
+                    from: 0; to: 1; stepSize: 0.05
+                    value: root._helmCtl ? root._helmCtl.forwardLimit : 1
+                    onValueMoved: function(val) { if (root._helmCtl) root._helmCtl.forwardLimit = val }
+                }
+                HelmSliderRow {
+                    label: qsTr("Reverse limit")
+                    from: 0; to: 1; stepSize: 0.05
+                    value: root._helmCtl ? root._helmCtl.reverseLimit : 0.5
+                    onValueMoved: function(val) { if (root._helmCtl) root._helmCtl.reverseLimit = val }
+                }
+                HelmSliderRow {
+                    label: qsTr("Steering limit")
+                    from: 0; to: 1; stepSize: 0.05
+                    value: root._helmCtl ? root._helmCtl.steeringLimit : 1
+                    onValueMoved: function(val) { if (root._helmCtl) root._helmCtl.steeringLimit = val }
+                }
+                HelmSliderRow {
+                    label: qsTr("Throttle softness")
+                    from: 0; to: 1; stepSize: 0.05
+                    value: root._helmCtl ? root._helmCtl.throttleExpo : 0.2
+                    onValueMoved: function(val) { if (root._helmCtl) root._helmCtl.throttleExpo = val }
+                }
+                HelmSliderRow {
+                    label: qsTr("Send rate")
+                    from: 10; to: 25; stepSize: 1
+                    displayScale: 1
+                    format: qsTr("%1 Hz")
+                    value: root._helmCtl ? root._helmCtl.rateHz : 20
+                    onValueMoved: function(val) { if (root._helmCtl) root._helmCtl.rateHz = Math.round(val) }
+                }
+            }
+
+            KButton {
+                width: parent.width
+                fontPixelSize: Tokens.fontLg
+                text: qsTr("Defaults")
+                onClicked: if (root._helmCtl) root._helmCtl.resetTuning()
             }
         }
     }
@@ -3081,6 +3839,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Test")
+        iconSource: "qrc:/icons/ui/code-working.svg"
         description: qsTr("Developer knobs — visible only in MANUAL_TESTING builds.")
         stateStore: root.store
         stateKey: "app.test"

@@ -16,7 +16,7 @@ Item {
     readonly property real _s: AppPalette.appScale
     readonly property int _windowW: store ? store.windowWidth : 1440
     readonly property int _leadOffset: showToggleButton ? toggleButtonSize + Math.round(8 * root._s) : 0
-    property real maxExpandedWidth: Math.max(240,
+    readonly property real maxExpandedWidth: Math.max(2 * panelPaddingX + _arrowSlotW + 2 * controlHeight + quickActionSpacing,
                                              Math.min(620 * root._s,
                                                       _windowW - root.x - _leadOffset - Math.round(16 * root._s)))
     property int controlHeight: Math.round(36 * root._s)
@@ -24,17 +24,25 @@ Item {
     readonly property int quickActionSpacing: Math.round(8 * root._s)
     property int triggerButtonWidth: 2 * controlHeight + quickActionSpacing
     readonly property int toggleButtonSize: root.controlHeight
-    readonly property color hotkeysLayerColor: AppPalette.bg
+    property KGlassBackdrop glass: null
+    readonly property color hotkeysLayerColor: glass ? glass.tint(AppPalette.bg, AppPalette.glassAlpha) : AppPalette.bg
     readonly property color hotkeysPopupLayerColor: AppPalette.bg
-    readonly property color buttonFillColor: AppPalette.card
-    readonly property color buttonHoverColor: AppPalette.cardHover
-    readonly property color buttonPressedColor: AppPalette.bgDeep
+    readonly property color buttonFillColor: glass ? glass.tint(AppPalette.card, AppPalette.glassControlAlpha) : AppPalette.card
+    readonly property color buttonHoverColor: glass ? glass.tint(AppPalette.cardHover, AppPalette.glassAlpha) : AppPalette.cardHover
+    readonly property color buttonPressedColor: glass ? glass.tint(AppPalette.bgDeep, AppPalette.glassAlpha) : AppPalette.bgDeep
     readonly property color buttonBorderColor: AppPalette.border
     readonly property color buttonHoverBorderColor: AppPalette.borderHover
     readonly property int panelHeight: controlHeight + panelPaddingX * 2
     readonly property int _arrowSlotW: showToggleButton ? toggleButtonSize + Math.round(8 * root._s) : 0
-    readonly property int _flowContentW: Math.max(root.controlHeight,
+    readonly property int _stripMaxW: Math.max(root.controlHeight,
                                                   root.maxExpandedWidth - 2 * root.panelPaddingX - root._arrowSlotW)
+    readonly property int _stripFadeW: Math.round(controlHeight / 2) + panelPaddingX
+    readonly property int _stripInset: panelPaddingX
+    readonly property real _stripLiveW: Math.max(0, Math.min(strip.width, panel.width - strip.x - panelPaddingX + _stripInset))
+    readonly property int _comboPad: Math.round(3 * root._s)
+    readonly property color _stripBgClear: Qt.rgba(hotkeysLayerColor.r, hotkeysLayerColor.g, hotkeysLayerColor.b, 0)
+    readonly property bool _stripCanBack: strip.contentX > 0.5
+    readonly property bool _stripCanForward: strip.contentX < strip.contentWidth - strip.width - 0.5
     readonly property int _bgAdjustMs: 190
     // While the "layouts" reveal sequence is active we keep showing the icons
     // even if the user just disabled them — so they're visible during the
@@ -50,9 +58,29 @@ Item {
     readonly property bool _btEditRevealOverride: _revealActiveKey === "bottomTrack"
     readonly property bool showBtEdit: bottomTrackEditorEnabled || _btEditRevealOverride
     readonly property int btTool: (typeof core !== "undefined" && core) ? core.bottomTrackEditTool : 0
+    property bool missionEnabled: true
+    readonly property bool _missionRevealOverride: _revealActiveKey === "mission"
+    readonly property bool showMission: missionEnabled || _missionRevealOverride
+    property bool autopilotEnabled: true
+    readonly property bool _autopilotRevealOverride: _revealActiveKey === "autopilot"
+    readonly property bool showAutopilot: autopilotEnabled || _autopilotRevealOverride
+    property bool contactEnabled: true
+    readonly property bool _contactRevealOverride: _revealActiveKey === "contact"
+    readonly property bool showContact: contactEnabled || _contactRevealOverride
+    readonly property bool contactArmed: (typeof core !== "undefined" && core) ? core.contactPlacementArmed : false
+    readonly property bool contactAvailable: _hasConnectedDevice
+                                             || (typeof core !== "undefined" && core && core.fileOpened)
+    onContactAvailableChanged: {
+        if (!contactAvailable && contactArmed && typeof core !== "undefined" && core)
+            core.setContactPlacementArmed(false)
+    }
     property bool profilesEnabled: true
     readonly property bool _profilesRevealOverride: _revealActiveKey === "profiles"
     readonly property bool showProfiles: profilesEnabled || _profilesRevealOverride
+    property bool nodesEnabled: true
+    property bool nodesRunning: false
+    readonly property bool _nodesRevealOverride: _revealActiveKey === "nodes"
+    readonly property bool showNodes: nodesEnabled || _nodesRevealOverride
     property bool widgetsEnabled: true
     readonly property bool _widgetsRevealOverride: _revealActiveKey === "widgets"
     readonly property bool showWidgets: widgetsEnabled || _widgetsRevealOverride
@@ -98,6 +126,7 @@ Item {
         && (typeof manualTesting !== "undefined" && manualTesting === true)
     readonly property int inputDeviceBadgeWidth: inputDeviceBadgeVisible ? inputDeviceBadge.implicitWidth : 0
 
+    signal stripUserScrolled()
     signal settingsTriggered()
     signal connectionsTriggered()
     signal loggingIndicatorTriggered()
@@ -126,6 +155,10 @@ Item {
     signal powerOffTriggered()
     readonly property bool _powerOffRevealOverride: _revealActiveKey === "powerOff"
     readonly property bool _showPowerOff: (Qt.platform.os === "linux" || _manualTesting) && (powerOffEnabled || _powerOffRevealOverride)
+
+    property bool tutorialEnabled: true
+    readonly property bool _tutorialRevealOverride: _revealActiveKey === "tutorial"
+    readonly property bool showTutorial: tutorialEnabled || _tutorialRevealOverride
 
     // Devices bound from MainWindow (deviceManagerWrapper.devs).
     // Status colors mirror ConnectionViewer link-row palette.
@@ -199,11 +232,14 @@ Item {
 
     function _linkLabelOf(g) {
         if (!g) return ""
+        var detail = ""
         if (g.portName && g.portName.length > 0)
-            return g.baudrate > 0 ? g.portName + " " + g.baudrate : g.portName
-        if (g.address && g.address.length > 0)
-            return g.address
-        return ""
+            detail = g.baudrate > 0 ? g.portName + " " + g.baudrate : g.portName
+        else if (g.address && g.address.length > 0)
+            detail = g.address
+        if (!g.customName || !g.customName.length)
+            return detail
+        return detail.length > 0 ? g.customName + " · " + detail : g.customName
     }
 
     function _devIndex(dev) {
@@ -500,6 +536,7 @@ Item {
             return
         highlightedQuickActionKey = _revealActiveKey
         highlightPulseToken += 1
+        _showInStrip(_stripItemForKey(_revealActiveKey))
     }
 
     function clearQuickActionReveal() {
@@ -508,6 +545,95 @@ Item {
         // (while the panel is still open). Panel closure follows a moment
         // later via the close timer in MainWindow.
         _revealActiveKey = ""
+    }
+
+    function _clampStripX(x) {
+        return Math.max(0, Math.min(x, strip.contentWidth - strip.width))
+    }
+
+    function _stripTargetX() {
+        return stripScrollAnim.running ? stripScrollAnim.to : strip.contentX
+    }
+
+    function _scrollStripTo(x) {
+        stripScrollAnim.to = _clampStripX(x)
+        stripScrollAnim.restart()
+    }
+
+    function _reclampStrip() {
+        stripScrollAnim.stop()
+        strip.contentX = _clampStripX(strip.contentX)
+    }
+
+    function _userScrollsStrip() {
+        layoutsMenuOpen = false
+        widgetsMenuOpen = false
+        stripUserScrolled()
+    }
+
+    function _wheelStrip(event) {
+        _userScrollsStrip()
+        var px = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.pixelDelta.x
+        var touchpad = event.phase !== Qt.NoScrollPhase
+                    || (event.device && event.device.type === PointerDevice.TouchPad)
+        if (touchpad && px !== 0) {
+            stripScrollAnim.stop()
+            strip.contentX = _clampStripX(strip.contentX - px)
+            return
+        }
+        var d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
+        _scrollStripTo(_stripTargetX() - d)
+    }
+
+    function _pageStrip(direction) {
+        _userScrollsStrip()
+        _scrollStripTo(_stripTargetX() + direction * Math.max(controlHeight, strip.width - 2 * controlHeight))
+    }
+
+    function _isStripItem(item) {
+        for (var p = item; p; p = p.parent)
+            if (p === topRow)
+                return true
+        return false
+    }
+
+    function _stripItemForKey(key) {
+        for (var i = 0; i < topRow.children.length; ++i) {
+            var c = topRow.children[i]
+            if (c.key === key && c.visible)
+                return c
+        }
+        return null
+    }
+
+    function _showInStrip(item) {
+        if (!item || !strip.interactive || !_isStripItem(item))
+            return
+        var left = item.mapToItem(strip.contentItem, 0, 0).x - _stripFadeW
+        var right = left + item.width + 2 * _stripFadeW
+        var target = _stripTargetX()
+        if (right > target + strip.width)
+            target = right - strip.width
+        if (left < target)
+            target = left
+        if (target !== _stripTargetX())
+            _scrollStripTo(target)
+    }
+
+    Connections {
+        target: root.Window.window
+        function onActiveFocusItemChanged() { root._showInStrip(root.Window.activeFocusItem) }
+    }
+
+    onLayoutsMenuOpenChanged: if (layoutsMenuOpen) _showInStrip(_favSlot)
+    onWidgetsMenuOpenChanged: if (widgetsMenuOpen) _showInStrip(_widgetsSlot)
+
+    NumberAnimation {
+        id: stripScrollAnim
+        target: strip
+        property: "contentX"
+        duration: 220
+        easing.type: Easing.OutCubic
     }
 
     onExpandedChanged: {
@@ -540,6 +666,8 @@ Item {
                     : root.panelPaddingX + 2 * root.toggleButtonSize + Math.round(8 * root._s)
                       + (collapsedDeviceRow.visible ? Math.round(8 * root._s) + collapsedDeviceRow.width : 0))
     height: Math.max(leadingClusterHeight, panel.height, layoutsCombo.y + backing.height, btEditCombo.y + btEditCombo.height, widgetsCombo.y + widgetsBacking.height)
+    // The button bar alone, without open dropdowns: what a window docked under the bar must clear.
+    readonly property real barHeight: Math.max(leadingClusterHeight, panel.height)
 
     component LayoutsTriggerButton: Rectangle {
         id: button
@@ -616,7 +744,7 @@ Item {
             onClicked: button.clicked()
         }
 
-        KToolTip {
+        KLazyToolTip {
             text: qsTr("Layouts")
             targetItem: button
             shown: buttonMouse.containsMouse && !button.open
@@ -721,7 +849,7 @@ Item {
             onClicked: wbutton.clicked()
         }
 
-        KToolTip {
+        KLazyToolTip {
             text: qsTr("Widget panels")
             targetItem: wbutton
             shown: wbuttonMouse.containsMouse && !wbutton.open
@@ -828,6 +956,7 @@ Item {
         Connections {
             target: root
             function onExpandedChanged() { if (pill.opened) pill.close() }   // collapse menu → close record pill
+            function onStripUserScrolled() { if (pill.opened) pill.close() }
         }
 
         Rectangle {
@@ -962,7 +1091,7 @@ Item {
 
         KFocusRing { id: logFocusRing; target: badgeCircle; focusItem: logBadge }
 
-        KToolTip {
+        KLazyToolTip {
             text: logBadge._active ? qsTr("Stop recording · hold for options")
                                    : qsTr("Start recording · hold for options")
             shown: badgeMa.containsMouse && !pill.opened
@@ -1009,6 +1138,7 @@ Item {
             width: logBadge.width + 2 * pad
             padding: pad
             closePolicy: Popup.CloseOnEscape   // stays open independently of other pills
+            onAboutToShow: root._showInStrip(logBadge)
 
             property int sizeB: 0
             property int secs: 0
@@ -1033,11 +1163,14 @@ Item {
             }
             onOpened: refresh()
 
-            background: Rectangle {
-                color: AppPalette.bg
+            background: KGlassPanel {
+                id: recPillGlass
+                source: root.glass ? root.glass.source : null
+                originSpace: parent ? parent.parent : null
+                origin: parent ? Qt.point(parent.x + x, parent.y + y) : Qt.point(0, 0)
                 radius: width / 2
-                border.width: 1
-                border.color: logBadge._active ? "#EF4444" : AppPalette.border
+                borderWidth: 1
+                borderColor: logBadge._active ? "#EF4444" : AppPalette.border
             }
 
             contentItem: Column {
@@ -1048,7 +1181,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: logBadge.width; height: width
                     radius: width / 2
-                    color: root.buttonFillColor
+                    color: recPillGlass.tint(AppPalette.card, AppPalette.glassControlAlpha)
                     border.width: 0
 
                     Column {
@@ -1146,7 +1279,7 @@ Item {
                         }
                     }
 
-                    KToolTip {
+                    KLazyToolTip {
                         text: logBadge._active ? qsTr("Stop recording · hold to collapse")
                                                : qsTr("Start recording · hold to collapse")
                         shown: pillHeadMa.containsMouse
@@ -1203,14 +1336,15 @@ Item {
                             pill.close()
                         }
                     }
-                    KToolTip { text: logBadge._active ? qsTr("Stop recording") : qsTr("Start recording"); shown: actionMa.containsMouse }
+                    KLazyToolTip { text: logBadge._active ? qsTr("Stop recording") : qsTr("Start recording"); shown: actionMa.containsMouse }
                 }
 
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: logBadge.width; height: width
                     radius: width / 2
-                    color: gearMa.containsMouse ? AppPalette.cardHover : AppPalette.card
+                    color: gearMa.containsMouse ? recPillGlass.tint(AppPalette.cardHover, AppPalette.glassAlpha)
+                                                : recPillGlass.tint(AppPalette.card, AppPalette.glassControlAlpha)
                     border.width: 0
                     Image {
                         anchors.centerIn: parent
@@ -1230,7 +1364,7 @@ Item {
                             root.expanded = false
                         }
                     }
-                    KToolTip { text: qsTr("Recording settings"); shown: gearMa.containsMouse }
+                    KLazyToolTip { text: qsTr("Recording settings"); shown: gearMa.containsMouse }
                 }
             }
         }
@@ -1390,7 +1524,7 @@ Item {
 
         KFocusRing { id: lockFocusRing; target: lockCircle; focusItem: lockBadge }
 
-        KToolTip {
+        KLazyToolTip {
             text: lockBadge._locked ? qsTr("Input locked · hold to unlock")
                                     : qsTr("Lock input")
             shown: lockMa.containsMouse
@@ -1421,6 +1555,67 @@ Item {
         }
     }
 
+    component StripEdge: Item {
+        id: edge
+
+        property bool active: false
+        property bool forward: true
+
+        width: Math.min(root._stripFadeW, Math.round(strip.width / 4))
+        height: strip.height
+        visible: active || fade.opacity > 0.01
+
+        Rectangle {
+            id: fade
+            anchors.fill: parent
+            opacity: edge.active ? 1 : 0
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: edge.forward ? root._stripBgClear : root.hotkeysLayerColor }
+                GradientStop { position: 1.0; color: edge.forward ? root.hotkeysLayerColor : root._stripBgClear }
+            }
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+
+        Item {
+            width: Math.round(root.controlHeight * 0.4)
+            height: width
+            x: Math.round((edge.width - width) / 2)
+            y: Math.round((edge.height - height) / 2)
+            rotation: edge.forward ? 0 : 180
+            opacity: edge.active ? (edgeMouse.containsMouse ? 0.95 : 0.6) : 0.0
+            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+            Image {
+                id: edgeArrow
+                anchors.fill: parent
+                source: "qrc:/icons/ui/chevron-right.svg"
+                fillMode: Image.PreserveAspectFit
+                sourceSize.width: width
+                sourceSize.height: height
+                visible: false
+            }
+            ColorOverlay {
+                anchors.fill: edgeArrow
+                source: edgeArrow
+                color: AppPalette.text
+            }
+        }
+
+        MouseArea {
+            id: edgeMouse
+            anchors.fill: parent
+            enabled: edge.active
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root._pageStrip(edge.forward ? 1 : -1)
+            onWheel: function(wheel) {
+                root._wheelStrip(wheel)
+                wheel.accepted = true
+            }
+        }
+    }
+
     Component {
         id: deviceShortcutDelegate
 
@@ -1430,6 +1625,7 @@ Item {
             required property int index
             readonly property var _dev: modelData ? modelData.device : null
             spacing: 0
+            z: -index
 
             Item {
                 visible: devCell.index > 0
@@ -1439,11 +1635,25 @@ Item {
                 height: root.controlHeight
 
                 Rectangle {
+                    id: connBar
+                    readonly property int hairline: Math.max(1, Math.round(root._s))
+                    readonly property int over: Math.max(2, Math.round(2 * root._s))
                     visible: !!(devCell.modelData && !devCell.modelData.groupFirst)
                     anchors.centerIn: parent
-                    width: parent.width
+                    width: parent.width + 2 * over
                     height: Math.max(2, Math.round(2 * root._s))
                     color: AppPalette.textMuted
+
+                    Rectangle {
+                        anchors { left: parent.left; right: parent.right; bottom: parent.top }
+                        height: connBar.hairline
+                        color: "#000000"
+                    }
+                    Rectangle {
+                        anchors { left: parent.left; right: parent.right; top: parent.bottom }
+                        height: connBar.hairline
+                        color: "#000000"
+                    }
                 }
             }
 
@@ -1475,6 +1685,8 @@ Item {
                         if (lbl && lbl.length > 0)
                             t += " · " + lbl
                     }
+                    if (RecorderStatus.imuDegraded(_dev))
+                        t += " · " + qsTr("IMU fault")
                     return t
                 }
 
@@ -1486,6 +1698,7 @@ Item {
                 Connections {
                     target: root
                     function onExpandedChanged() { if (devPill.opened) devPill.close() }
+                    function onStripUserScrolled() { if (devPill.opened) devPill.close() }
                 }
 
                 KCircleIconButton {
@@ -1531,12 +1744,16 @@ Item {
                     width: devBadge.width + 2 * pad
                     padding: pad
                     closePolicy: Popup.CloseOnEscape
+                    onAboutToShow: root._showInStrip(devBadge)
 
-                    background: Rectangle {
-                        color: AppPalette.bg
+                    background: KGlassPanel {
+                        id: devPillGlass
+                        source: root.glass ? root.glass.source : null
+                        originSpace: parent ? parent.parent : null
+                        origin: parent ? Qt.point(parent.x + x, parent.y + y) : Qt.point(0, 0)
                         radius: width / 2
-                        border.width: 1
-                        border.color: devBadge._border
+                        borderWidth: 1
+                        borderColor: devBadge._border
                     }
 
                     contentItem: Column {
@@ -1603,9 +1820,9 @@ Item {
                             glyph: "700"
                             glyphPixelSize: Math.round(11 * root._s)
                             readonly property bool _active: devBadge._dev && devBadge._dev.transFreq === 700
-                            fillColor:      _active ? AppPalette.accentBgStrong : AppPalette.card
-                            fillHoverColor: _active ? AppPalette.accentBgHover : AppPalette.cardHover
-                            fillPressedColor: _active ? AppPalette.accentBgPressed : AppPalette.bgDeep
+                            fillColor:      _active ? AppPalette.accentBgStrong : devPillGlass.tint(AppPalette.card, AppPalette.glassControlAlpha)
+                            fillHoverColor: _active ? AppPalette.accentBgHover : devPillGlass.tint(AppPalette.cardHover, AppPalette.glassAlpha)
+                            fillPressedColor: _active ? AppPalette.accentBgPressed : devPillGlass.tint(AppPalette.bgDeep, AppPalette.glassAlpha)
                             borderColor:    _active ? AppPalette.accentBorder : AppPalette.border
                             toolTipText: qsTr("Set 700 kHz")
                             onClicked: {
@@ -1620,9 +1837,9 @@ Item {
                             glyph: "450"
                             glyphPixelSize: Math.round(11 * root._s)
                             readonly property bool _active: devBadge._dev && devBadge._dev.transFreq === 450
-                            fillColor:      _active ? AppPalette.accentBgStrong : AppPalette.card
-                            fillHoverColor: _active ? AppPalette.accentBgHover : AppPalette.cardHover
-                            fillPressedColor: _active ? AppPalette.accentBgPressed : AppPalette.bgDeep
+                            fillColor:      _active ? AppPalette.accentBgStrong : devPillGlass.tint(AppPalette.card, AppPalette.glassControlAlpha)
+                            fillHoverColor: _active ? AppPalette.accentBgHover : devPillGlass.tint(AppPalette.cardHover, AppPalette.glassAlpha)
+                            fillPressedColor: _active ? AppPalette.accentBgPressed : devPillGlass.tint(AppPalette.bgDeep, AppPalette.glassAlpha)
                             borderColor:    _active ? AppPalette.accentBorder : AppPalette.border
                             toolTipText: qsTr("Set 450 kHz")
                             onClicked: {
@@ -1635,8 +1852,8 @@ Item {
                             width: devBadge.width; height: width
                             iconSource: "qrc:/icons/ui/settings.svg"
                             iconTintColor: AppPalette.text
-                            fillColor: AppPalette.card
-                            fillHoverColor: AppPalette.cardHover
+                            fillColor: devPillGlass.tint(AppPalette.card, AppPalette.glassControlAlpha)
+                            fillHoverColor: devPillGlass.tint(AppPalette.cardHover, AppPalette.glassAlpha)
                             borderColor: AppPalette.border
                             toolTipText: qsTr("Device settings")
                             onClicked: {
@@ -1803,6 +2020,76 @@ Item {
     }
 
     Component {
+        id: qaContactComp
+        KCircleIconButton {
+            id: contactBtn
+            readonly property bool _armed: root.contactArmed
+            width: root.controlHeight
+            height: root.controlHeight
+            iconSource: "qrc:/icons/ui/map-pin-plus.svg"
+            iconTintColor: AppPalette.text
+            enabled: _armed || root.contactAvailable
+            toolTipText: _armed ? qsTr("Cancel contact") : qsTr("Set contact")
+            fillColor:        _armed ? AppPalette.accentBgStrong : root.buttonFillColor
+            fillHoverColor:   _armed ? AppPalette.accentBorder : root.buttonHoverColor
+            fillPressedColor: root.buttonPressedColor
+            borderColor:      _armed ? AppPalette.accentBorder : root.buttonBorderColor
+            borderHoverColor: _armed ? AppPalette.accentBorder : root.buttonHoverBorderColor
+            highlighted: root.highlightedQuickActionKey === "contact"
+            flashToken: root.highlightPulseToken
+            highlightHold: root.draggingKey === "contact"
+            onClicked: if (typeof core !== "undefined" && core) core.setContactPlacementArmed(!core.contactPlacementArmed)
+
+            KCloseBadge { visible: contactBtn._armed }
+        }
+    }
+
+    Component {
+        id: qaMissionComp
+        KCircleIconButton {
+            width: root.controlHeight
+            height: root.controlHeight
+            iconSource: "qrc:/icons/ui/map_route.svg"
+            iconTintColor: AppPalette.text
+            toolTipText: qsTr("Mission planner")
+            fillColor:        root.buttonFillColor
+            fillHoverColor:   root.buttonHoverColor
+            fillPressedColor: root.buttonPressedColor
+            borderColor:      root.buttonBorderColor
+            borderHoverColor: root.buttonHoverBorderColor
+            highlighted: root.highlightedQuickActionKey === "mission"
+            flashToken: root.highlightPulseToken
+            highlightHold: root.draggingKey === "mission"
+            onClicked: if (typeof core !== "undefined" && core) core.setMissionEditorActive(true)
+        }
+    }
+
+    Component {
+        id: qaAutopilotComp
+        KCircleIconButton {
+            id: autopilotBtn
+            readonly property bool _open: root.store && root.store.autopilotPopupOpen
+            readonly property bool _online: (typeof deviceManagerWrapper !== "undefined" && deviceManagerWrapper) ? deviceManagerWrapper.autopilotOnline : false
+            width: root.controlHeight
+            height: root.controlHeight
+            iconSource: "qrc:/icons/ui/speedboat.svg"
+            iconTintColor: _online ? AppPalette.missionRally : AppPalette.text
+            toolTipText: _open ? qsTr("Close autopilot") : qsTr("Autopilot")
+            fillColor:        _open ? AppPalette.accentBgStrong : root.buttonFillColor
+            fillHoverColor:   _open ? AppPalette.accentBorder : root.buttonHoverColor
+            fillPressedColor: root.buttonPressedColor
+            borderColor:      _open ? AppPalette.accentBorder : root.buttonBorderColor
+            borderHoverColor: _open ? AppPalette.accentBorder : root.buttonHoverBorderColor
+            highlighted: root.highlightedQuickActionKey === "autopilot"
+            flashToken: root.highlightPulseToken
+            highlightHold: root.draggingKey === "autopilot"
+            onClicked: if (root.store) root.store.autopilotPopupOpen = !root.store.autopilotPopupOpen
+
+            KCloseBadge { visible: autopilotBtn._open }
+        }
+    }
+
+    Component {
         id: qaProfilesComp
         KCircleIconButton {
             id: profilesBtn
@@ -1823,6 +2110,59 @@ Item {
             onClicked: if (root.store) root.store.profilesPopupOpen = !root.store.profilesPopupOpen
 
             KCloseBadge { visible: profilesBtn._open }
+        }
+    }
+
+    Component {
+        id: qaNodesComp
+        KCircleIconButton {
+            id: nodesBtn
+            readonly property bool _open: root.store && root.store.nodesConfiguratorOpen
+            width: root.controlHeight
+            height: root.controlHeight
+            iconSource: "qrc:/icons/ui/device-usbl.svg"
+            iconTintColor: AppPalette.text
+            toolTipText: _open ? qsTr("Close Nodes-Configurator") : qsTr("Nodes-Configurator")
+            fillColor:        _open ? AppPalette.accentBgStrong : root.buttonFillColor
+            fillHoverColor:   _open ? AppPalette.accentBorder : root.buttonHoverColor
+            fillPressedColor: root.buttonPressedColor
+            borderColor:      _open ? AppPalette.accentBorder : root.buttonBorderColor
+            borderHoverColor: _open ? AppPalette.accentBorder : root.buttonHoverBorderColor
+            highlighted: root.highlightedQuickActionKey === "nodes"
+            flashToken: root.highlightPulseToken
+            highlightHold: root.draggingKey === "nodes"
+            onClicked: if (root.store) root.store.nodesConfiguratorOpen = !root.store.nodesConfiguratorOpen
+
+            KCloseBadge { visible: nodesBtn._open }
+            Rectangle {
+                visible: root.nodesRunning
+                anchors.top: parent.top
+                anchors.right: parent.right
+                width: Math.round(9 * AppPalette.scale); height: width; radius: width / 2
+                color: AppPalette.linkOkBorder
+                border.width: 1
+                border.color: AppPalette.bg
+            }
+        }
+    }
+
+    Component {
+        id: qaTutorialComp
+        KCircleIconButton {
+            width: root.controlHeight
+            height: root.controlHeight
+            iconSource: "qrc:/icons/ui/question-mark.svg"
+            iconTintColor: AppPalette.text
+            toolTipText: qsTr("Tutorial")
+            fillColor:        root.buttonFillColor
+            fillHoverColor:   root.buttonHoverColor
+            fillPressedColor: root.buttonPressedColor
+            borderColor:      root.buttonBorderColor
+            borderHoverColor: root.buttonHoverBorderColor
+            highlighted: root.highlightedQuickActionKey === "tutorial"
+            flashToken: root.highlightPulseToken
+            highlightHold: root.draggingKey === "tutorial"
+            onClicked: if (typeof tutorial !== "undefined" && tutorial) tutorial.start("overview")
         }
     }
 
@@ -1856,6 +2196,8 @@ Item {
         borderHoverColor: root.buttonHoverBorderColor
         toolTipText: qsTr("Open settings")
 
+        KTutorialAnchor { key: "hotActions.settings" }
+
         onClicked: {
             if (!root.showToggleButton)
                 return
@@ -1883,6 +2225,8 @@ Item {
         borderColor: root.buttonBorderColor
         borderHoverColor: root.buttonHoverBorderColor
         toolTipText: root.expanded ? qsTr("Collapse hotkeys") : qsTr("Open hotkeys")
+
+        KTutorialAnchor { key: "hotActions.expand" }
 
         onClicked: {
             if (!root.showToggleButton)
@@ -2010,23 +2354,16 @@ Item {
         width: root.expanded ? Math.min(root.maxExpandedWidth,
                                         2 * root.panelPaddingX + root._arrowSlotW + topRow.implicitWidth)
                              : 0
-        height: root.expanded
-                ? Math.max(root.panelHeight, 2 * root.panelPaddingX + topRow.implicitHeight)
-                : root.panelHeight
-        radius: Math.min(height, root.panelHeight) / 2
+        height: root.panelHeight
+        radius: height / 2
         clip: true
         color: root.hotkeysLayerColor
         border.width: 0
         opacity: root.expanded ? 1 : 0
 
-        Behavior on width {
-            NumberAnimation {
-                duration: root._bgAdjustMs
-                easing.type: Easing.OutCubic
-            }
-        }
+        KTutorialAnchor { key: "hotActions.strip" }
 
-        Behavior on height {
+        Behavior on width {
             NumberAnimation {
                 duration: root._bgAdjustMs
                 easing.type: Easing.OutCubic
@@ -2049,245 +2386,356 @@ Item {
                 if (typeof core !== "undefined" && core) core.setActiveTransientUi(root)
                 mouse.accepted = true
             }
-            onWheel: function(wheel) { wheel.accepted = true }
+            onWheel: function(wheel) {
+                root._wheelStrip(wheel)
+                wheel.accepted = true
+            }
         }
 
-        Flow {
-            id: topRow
-            anchors.left: parent.left
-            anchors.leftMargin: root.panelPaddingX + root._arrowSlotW
-            anchors.top: parent.top
-            anchors.topMargin: root.panelPaddingX
-            width: root._flowContentW
-            spacing: root.quickActionSpacing   // Flow applies this to BOTH axes → equal H/V gaps
+        Flickable {
+            id: strip
+            x: root.panelPaddingX + root._arrowSlotW - root._stripInset
+            y: 0
+            width: Math.min(topRow.implicitWidth, root._stripMaxW) + 2 * root._stripInset
+            height: root.panelHeight
+            contentWidth: topRow.implicitWidth + 2 * root._stripInset
+            contentHeight: root.panelHeight
+            interactive: contentWidth > width + 0.5
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
             enabled: root.expanded
-
-            move: Transition {
-                SequentialAnimation {
-                    PauseAnimation { duration: root._bgAdjustMs }
-                    NumberAnimation { properties: "x,y"; duration: 200; easing.type: Easing.OutCubic }
+            onMovementStarted: {
+                stripScrollAnim.stop()
+                root._userScrollsStrip()
+            }
+            onContentWidthChanged: root._reclampStrip()
+            onWidthChanged: root._reclampStrip()
+            layer.enabled: strip.interactive && panel.opacity > 0.01
+            layer.effect: OpacityMask {
+                maskSource: ShaderEffectSource {
+                    hideSource: true
+                    sourceItem: Rectangle {
+                        width: strip.width
+                        height: strip.height
+                        radius: strip.height / 2
+                    }
                 }
             }
 
-            Repeater {
-                model: root.store ? root.store.quickActionOrderModel : 0
-                delegate: Loader {
-                    required property string key
-                    height: root.controlHeight
-                    visible: key === "connections" ? ((root.connectionStatusToolVisible || root._revealActiveKey === "connections") && (root._hasConnectedDevice || root.layoutEditing))
-                           : key === "logging"     ? root._loggingBadgeVisibleExpanded
-                           : key === "layouts"   ? root.hasFavoriteLayouts
-                           : key === "bottomTrack" ? root.showBtEdit
-                           : key === "widgets"     ? root.showWidgets
-                           : key === "console"      ? root.showConsole
-                           : key === "profiles"     ? root.showProfiles
-                           : key === "inputLock"    ? root._showInputLock
-                           : key === "secondWindow" ? root._showSecondWindow
-                           : key === "powerOff"     ? root._showPowerOff
-                           : false
-                    active: visible
-                    sourceComponent: key === "connections" ? qaConnectionsComp
-                                   : key === "logging"      ? qaLoggingComp
-                                   : key === "layouts"    ? qaFavoritesComp
-                                   : key === "bottomTrack"  ? qaBottomTrackComp
-                                   : key === "widgets"      ? qaWidgetsComp
-                                   : key === "console"      ? qaConsoleComp
-                                   : key === "profiles"     ? qaProfilesComp
-                                   : key === "inputLock"    ? qaInputLockComp
-                                   : key === "secondWindow" ? qaSecondWindowComp
-                                   : key === "powerOff"     ? qaPowerOffComp
-                                   : null
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: function(event) { root._wheelStrip(event) }
+            }
+
+            Row {
+                id: topRow
+                x: root._stripInset
+                y: root.panelPaddingX
+                spacing: root.quickActionSpacing
+
+                move: Transition {
+                    SequentialAnimation {
+                        PauseAnimation { duration: root._bgAdjustMs }
+                        NumberAnimation { properties: "x"; duration: 200; easing.type: Easing.OutCubic }
+                    }
+                }
+
+                Repeater {
+                    model: root.store ? root.store.quickActionOrderModel : 0
+                    delegate: Loader {
+                        required property string key
+                        height: root.controlHeight
+                        visible: key === "connections" ? ((root.connectionStatusToolVisible || root._revealActiveKey === "connections") && (root._hasConnectedDevice || root.layoutEditing))
+                               : key === "logging"     ? root._loggingBadgeVisibleExpanded
+                               : key === "layouts"   ? root.hasFavoriteLayouts
+                               : key === "bottomTrack" ? root.showBtEdit
+                               : key === "contact"     ? root.showContact
+                               : key === "mission"     ? root.showMission
+                               : key === "autopilot"   ? root.showAutopilot
+                               : key === "widgets"     ? root.showWidgets
+                               : key === "console"      ? root.showConsole
+                               : key === "profiles"     ? root.showProfiles
+                               : key === "nodes"        ? root.showNodes
+                               : key === "inputLock"    ? root._showInputLock
+                               : key === "secondWindow" ? root._showSecondWindow
+                               : key === "powerOff"     ? root._showPowerOff
+                               : key === "tutorial"     ? root.showTutorial
+                               : false
+                        active: visible
+                        sourceComponent: key === "connections" ? qaConnectionsComp
+                                       : key === "logging"      ? qaLoggingComp
+                                       : key === "layouts"    ? qaFavoritesComp
+                                       : key === "bottomTrack"  ? qaBottomTrackComp
+                                       : key === "contact"      ? qaContactComp
+                                       : key === "mission"      ? qaMissionComp
+                                       : key === "autopilot"    ? qaAutopilotComp
+                                       : key === "widgets"      ? qaWidgetsComp
+                                       : key === "console"      ? qaConsoleComp
+                                       : key === "profiles"     ? qaProfilesComp
+                                       : key === "nodes"        ? qaNodesComp
+                                       : key === "inputLock"    ? qaInputLockComp
+                                       : key === "secondWindow" ? qaSecondWindowComp
+                                       : key === "powerOff"     ? qaPowerOffComp
+                                       : key === "tutorial"     ? qaTutorialComp
+                                       : null
+                    }
+                }
+
+            }
+        }
+    }
+
+    Item {
+        id: comboViewport
+        x: panel.x + strip.x - root._comboPad
+        y: 0
+        width: root._stripLiveW + 2 * root._comboPad
+        height: root.height
+        z: panel.z + 1
+        clip: true
+        layer.enabled: strip.interactive && panel.opacity > 0.01
+                       && !layoutsCombo.dropped && !widgetsCombo.dropped
+        layer.effect: OpacityMask {
+            maskSource: ShaderEffectSource {
+                hideSource: true
+                sourceItem: Item {
+                    width: comboViewport.width
+                    height: comboViewport.height
+                    Rectangle {
+                        x: root._comboPad
+                        width: root._stripLiveW
+                        height: root.panelHeight
+                        radius: root.panelHeight / 2
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: layoutsCombo
+            readonly property int comboW: root.triggerButtonWidth
+            readonly property int gap: Math.round(6 * root._s)
+            readonly property int sidePad: root._comboPad
+            readonly property int dropBodyH: root.favoriteListViewportHeight
+                                             + root.controlHeight + Math.round(22 * root._s)
+            readonly property bool dropped: root.layoutsMenuOpen
+                                            || backing.height > root.controlHeight + layoutsCombo.sidePad * 2 + 1
+            visible: root.hasFavoriteLayouts && panel.opacity > 0.01
+            opacity: panel.opacity         // fade in/out together with the pill
+            x: topRow.x + (root._favSlot && root._favSlot.parent ? root._favSlot.parent.x : 0) - strip.contentX
+            y: panel.y + strip.y + topRow.y + (root._favSlot && root._favSlot.parent ? root._favSlot.parent.y : 0) - layoutsCombo.sidePad
+            width: comboW + layoutsCombo.sidePad * 2
+            height: backing.height
+
+            Rectangle {
+                id: backing
+                width: parent.width
+                y: 0
+                height: layoutsCombo.sidePad + root.controlHeight
+                        + (root.layoutsMenuOpen ? layoutsCombo.gap + layoutsCombo.dropBodyH : layoutsCombo.sidePad)
+                radius: btEditCombo.width / 2   // не больше скругления задника bottom-track
+                color: layoutsCombo.dropped ? root.hotkeysLayerColor : "transparent"
+                border.width: layoutsCombo.dropped ? 1 : 0
+                border.color: AppPalette.border
+                clip: true
+
+                Behavior on height {
+                    NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.AllButtons
+                    onPressed: function(mouse) { mouse.accepted = true }
+                    onClicked: function(mouse) { mouse.accepted = true }
+                    onWheel: function(wheel) {
+                        if (wheel.y < layoutsCombo.sidePad + root.controlHeight)
+                            root._wheelStrip(wheel)
+                        wheel.accepted = true
+                    }
+                }
+
+                Loader {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: layoutsCombo.sidePad + root.controlHeight + layoutsCombo.gap   // below the head
+                    sourceComponent: layoutsPopupContentComponent
                 }
             }
 
-        }
-    }
-
-    Item {
-        id: layoutsCombo
-        readonly property int comboW: root.triggerButtonWidth
-        readonly property int gap: Math.round(6 * root._s)
-        readonly property int sidePad: Math.round(3 * root._s)
-        readonly property int dropBodyH: root.favoriteListViewportHeight
-                                         + root.controlHeight + Math.round(22 * root._s)
-        readonly property bool dropped: root.layoutsMenuOpen
-                                        || backing.height > root.controlHeight + layoutsCombo.sidePad * 2 + 1
-        visible: root.hasFavoriteLayouts && panel.opacity > 0.01
-        opacity: panel.opacity         // fade in/out together with the pill
-        x: panel.x + topRow.x + (root._favSlot && root._favSlot.parent ? root._favSlot.parent.x : 0) - layoutsCombo.sidePad
-        y: panel.y + topRow.y + (root._favSlot && root._favSlot.parent ? root._favSlot.parent.y : 0) - layoutsCombo.sidePad
-        width: comboW + layoutsCombo.sidePad * 2
-        z: panel.z + 1                 // above the toolbar; the button is the head
-        height: backing.height
-
-        Rectangle {
-            id: backing
-            width: parent.width
-            y: 0
-            height: layoutsCombo.sidePad + root.controlHeight
-                    + (root.layoutsMenuOpen ? layoutsCombo.gap + layoutsCombo.dropBodyH : layoutsCombo.sidePad)
-            radius: btEditCombo.width / 2   // не больше скругления задника bottom-track
-            color: layoutsCombo.dropped ? root.hotkeysLayerColor : "transparent"
-            border.width: layoutsCombo.dropped ? 1 : 0
-            border.color: AppPalette.border
-            clip: true
-
-            Behavior on height {
-                NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.AllButtons
-                onPressed: function(mouse) { mouse.accepted = true }
-                onClicked: function(mouse) { mouse.accepted = true }
-                onWheel: function(wheel) { wheel.accepted = true }
-            }
-
-            Loader {
-                anchors.left: parent.left
-                anchors.right: parent.right
+            LayoutsTriggerButton {
+                id: layoutsTrigger
                 anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.topMargin: layoutsCombo.sidePad + root.controlHeight + layoutsCombo.gap   // below the head
-                sourceComponent: layoutsPopupContentComponent
+                anchors.topMargin: layoutsCombo.sidePad
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: layoutsCombo.comboW
+                height: root.controlHeight
+                open: root.layoutsMenuOpen
+                dropped: layoutsCombo.dropped
+                highlighted: root.highlightedQuickActionKey === "layouts"
+                flashToken: root.highlightPulseToken
+                highlightHold: root.draggingKey === "layouts"
+                onClicked: {
+                    if (root._favSlot && root._favSlot._grab) root._favSlot._grab()
+                    root.layoutsMenuOpen = !root.layoutsMenuOpen
+                }
             }
         }
 
-        LayoutsTriggerButton {
-            id: layoutsTrigger
-            anchors.top: parent.top
-            anchors.topMargin: layoutsCombo.sidePad
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: layoutsCombo.comboW
-            height: root.controlHeight
-            open: root.layoutsMenuOpen
-            dropped: layoutsCombo.dropped
-            highlighted: root.highlightedQuickActionKey === "layouts"
-            flashToken: root.highlightPulseToken
-            highlightHold: root.draggingKey === "layouts"
-            onClicked: {
-                if (root._favSlot && root._favSlot._grab) root._favSlot._grab()
-                root.layoutsMenuOpen = !root.layoutsMenuOpen
+        Item {
+            id: btEditCombo
+            readonly property int sidePad: root._comboPad
+            visible: root.showBtEdit && panel.opacity > 0.01
+            opacity: panel.opacity
+            x: topRow.x + (root._btSlot && root._btSlot.parent ? root._btSlot.parent.x : 0) - strip.contentX
+            y: panel.y + strip.y + topRow.y + (root._btSlot && root._btSlot.parent ? root._btSlot.parent.y : 0) - btEditCombo.sidePad
+            width: root.controlHeight + btEditCombo.sidePad * 2
+            height: root.controlHeight + btEditCombo.sidePad * 2
+
+            KCircleIconButton {
+                id: btEditTrigger
+                anchors.centerIn: parent
+                width: root.controlHeight
+                height: root.controlHeight
+                activeFocusOnTab: false
+                readonly property bool _open: root.store && root.store.bottomTrackEditorOpen
+                readonly property bool _accent: root.btTool !== 0 || _open
+                iconSource: "qrc:/icons/ui/pencil.svg"
+                iconTintColor: AppPalette.text
+                toolTipText: _open ? qsTr("Close bottom track editing")
+                                   : qsTr("Bottom track editing")
+                fillColor:        _accent ? AppPalette.accentBgStrong : root.buttonFillColor
+                fillHoverColor:   _accent ? AppPalette.accentBorder : root.buttonHoverColor
+                fillPressedColor: root.buttonPressedColor
+                borderColor:      _accent ? AppPalette.accentBorder : root.buttonBorderColor
+                borderHoverColor: _accent ? AppPalette.accentBorder : root.buttonHoverBorderColor
+                highlighted: root.highlightedQuickActionKey === "bottomTrack"
+                flashToken: root.highlightPulseToken
+                highlightHold: root.draggingKey === "bottomTrack"
+                onClicked: {
+                    if (root._btSlot && root._btSlot._grab) root._btSlot._grab()
+                    if (!root.store) return
+                    root.store.bottomTrackEditorOpen = !root.store.bottomTrackEditorOpen   // keep the menu open
+                }
+
+                KCloseBadge { visible: btEditTrigger._open }
             }
         }
-    }
 
-    Item {
-        id: btEditCombo
-        readonly property int sidePad: Math.round(3 * root._s)
-        visible: root.showBtEdit && panel.opacity > 0.01
-        opacity: panel.opacity
-        x: panel.x + topRow.x + (root._btSlot && root._btSlot.parent ? root._btSlot.parent.x : 0) - btEditCombo.sidePad
-        y: panel.y + topRow.y + (root._btSlot && root._btSlot.parent ? root._btSlot.parent.y : 0) - btEditCombo.sidePad
-        width: root.controlHeight + btEditCombo.sidePad * 2
-        height: root.controlHeight + btEditCombo.sidePad * 2
-        z: panel.z + 1
+        Item {
+            id: widgetsCombo
+            readonly property int comboW: root.triggerButtonWidth
+            readonly property int gap: Math.round(6 * root._s)
+            readonly property int sidePad: root._comboPad
+            readonly property int _listContentH: root.widgetCardCount * root.favoriteItemHeight
+                + Math.max(0, root.widgetCardCount - 1) * root.favoriteItemSpacing
+            readonly property int _bodyContentH: Math.min(root.favoriteListMaxHeight, _listContentH)
+            readonly property int dropBodyH: (widgetsBodyLoader.item ? widgetsBodyLoader.item.implicitHeight
+                                                                      : _bodyContentH + root.controlHeight)
+                                             + Math.round(14 * root._s)
+            readonly property bool dropped: root.widgetsMenuOpen
+                                            || widgetsBacking.height > root.controlHeight + widgetsCombo.sidePad * 2 + 1
+            visible: root.showWidgets && panel.opacity > 0.01
+            opacity: panel.opacity
+            x: topRow.x + (root._widgetsSlot && root._widgetsSlot.parent ? root._widgetsSlot.parent.x : 0) - strip.contentX
+            y: panel.y + strip.y + topRow.y + (root._widgetsSlot && root._widgetsSlot.parent ? root._widgetsSlot.parent.y : 0) - widgetsCombo.sidePad
+            width: comboW + widgetsCombo.sidePad * 2
+            height: widgetsBacking.height
 
-        KCircleIconButton {
-            id: btEditTrigger
-            anchors.centerIn: parent
-            width: root.controlHeight
-            height: root.controlHeight
-            activeFocusOnTab: false
-            readonly property bool _open: root.store && root.store.bottomTrackEditorOpen
-            readonly property bool _accent: root.btTool !== 0 || _open
-            iconSource: "qrc:/icons/ui/pencil.svg"
-            iconTintColor: AppPalette.text
-            toolTipText: _open ? qsTr("Close bottom track editing")
-                               : qsTr("Bottom track editing")
-            fillColor:        _accent ? AppPalette.accentBgStrong : root.buttonFillColor
-            fillHoverColor:   _accent ? AppPalette.accentBorder : root.buttonHoverColor
-            fillPressedColor: root.buttonPressedColor
-            borderColor:      _accent ? AppPalette.accentBorder : root.buttonBorderColor
-            borderHoverColor: _accent ? AppPalette.accentBorder : root.buttonHoverBorderColor
-            highlighted: root.highlightedQuickActionKey === "bottomTrack"
-            flashToken: root.highlightPulseToken
-            highlightHold: root.draggingKey === "bottomTrack"
-            onClicked: {
-                if (root._btSlot && root._btSlot._grab) root._btSlot._grab()
-                if (!root.store) return
-                root.store.bottomTrackEditorOpen = !root.store.bottomTrackEditorOpen   // keep the menu open
+            Rectangle {
+                id: widgetsBacking
+                width: parent.width
+                y: 0
+                height: widgetsCombo.sidePad + root.controlHeight
+                        + (root.widgetsMenuOpen ? widgetsCombo.gap + widgetsCombo.dropBodyH : widgetsCombo.sidePad)
+                radius: btEditCombo.width / 2
+                color: widgetsCombo.dropped ? root.hotkeysLayerColor : "transparent"
+                border.width: widgetsCombo.dropped ? 1 : 0
+                border.color: AppPalette.border
+                clip: true
+
+                Behavior on height {
+                    NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.AllButtons
+                    onPressed: function(mouse) { mouse.accepted = true }
+                    onClicked: function(mouse) { mouse.accepted = true }
+                    onWheel: function(wheel) {
+                        if (wheel.y < widgetsCombo.sidePad + root.controlHeight)
+                            root._wheelStrip(wheel)
+                        wheel.accepted = true
+                    }
+                }
+
+                Loader {
+                    id: widgetsBodyLoader
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: widgetsCombo.sidePad + root.controlHeight + widgetsCombo.gap
+                    sourceComponent: widgetsPopupContentComponent
+                }
             }
 
-            KCloseBadge { visible: btEditTrigger._open }
-        }
-    }
-
-    Item {
-        id: widgetsCombo
-        readonly property int comboW: root.triggerButtonWidth
-        readonly property int gap: Math.round(6 * root._s)
-        readonly property int sidePad: Math.round(3 * root._s)
-        readonly property int _listContentH: root.widgetCardCount * root.favoriteItemHeight
-            + Math.max(0, root.widgetCardCount - 1) * root.favoriteItemSpacing
-        readonly property int _bodyContentH: Math.min(root.favoriteListMaxHeight, _listContentH)
-        readonly property int dropBodyH: (widgetsBodyLoader.item ? widgetsBodyLoader.item.implicitHeight
-                                                                  : _bodyContentH + root.controlHeight)
-                                         + Math.round(14 * root._s)
-        readonly property bool dropped: root.widgetsMenuOpen
-                                        || widgetsBacking.height > root.controlHeight + widgetsCombo.sidePad * 2 + 1
-        visible: root.showWidgets && panel.opacity > 0.01
-        opacity: panel.opacity
-        x: panel.x + topRow.x + (root._widgetsSlot && root._widgetsSlot.parent ? root._widgetsSlot.parent.x : 0) - widgetsCombo.sidePad
-        y: panel.y + topRow.y + (root._widgetsSlot && root._widgetsSlot.parent ? root._widgetsSlot.parent.y : 0) - widgetsCombo.sidePad
-        width: comboW + widgetsCombo.sidePad * 2
-        z: panel.z + 1
-        height: widgetsBacking.height
-
-        Rectangle {
-            id: widgetsBacking
-            width: parent.width
-            y: 0
-            height: widgetsCombo.sidePad + root.controlHeight
-                    + (root.widgetsMenuOpen ? widgetsCombo.gap + widgetsCombo.dropBodyH : widgetsCombo.sidePad)
-            radius: btEditCombo.width / 2
-            color: widgetsCombo.dropped ? root.hotkeysLayerColor : "transparent"
-            border.width: widgetsCombo.dropped ? 1 : 0
-            border.color: AppPalette.border
-            clip: true
-
-            Behavior on height {
-                NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.AllButtons
-                onPressed: function(mouse) { mouse.accepted = true }
-                onClicked: function(mouse) { mouse.accepted = true }
-                onWheel: function(wheel) { wheel.accepted = true }
-            }
-
-            Loader {
-                id: widgetsBodyLoader
-                anchors.left: parent.left
-                anchors.right: parent.right
+            WidgetsTriggerButton {
+                id: widgetsTrigger
                 anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.topMargin: widgetsCombo.sidePad + root.controlHeight + widgetsCombo.gap
-                sourceComponent: widgetsPopupContentComponent
+                anchors.topMargin: widgetsCombo.sidePad
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: widgetsCombo.comboW
+                height: root.controlHeight
+                open: root.widgetsMenuOpen
+                dropped: widgetsCombo.dropped
+                highlighted: root.highlightedQuickActionKey === "widgets"
+                flashToken: root.highlightPulseToken
+                highlightHold: root.draggingKey === "widgets"
+                onClicked: {
+                    if (root._widgetsSlot && root._widgetsSlot._grab) root._widgetsSlot._grab()
+                    root.widgetsMenuOpen = !root.widgetsMenuOpen
+                }
+            }
+        }
+    }
+
+    Item {
+        id: stripEdges
+        x: panel.x + strip.x
+        y: panel.y + strip.y
+        width: root._stripLiveW
+        height: strip.height
+        z: panel.z + 2
+        opacity: panel.opacity
+        visible: strip.interactive && opacity > 0.01
+        layer.enabled: visible
+        layer.effect: OpacityMask {
+            maskSource: ShaderEffectSource {
+                hideSource: true
+                sourceItem: Rectangle {
+                    width: stripEdges.width
+                    height: stripEdges.height
+                    radius: stripEdges.height / 2
+                }
             }
         }
 
-        WidgetsTriggerButton {
-            id: widgetsTrigger
-            anchors.top: parent.top
-            anchors.topMargin: widgetsCombo.sidePad
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: widgetsCombo.comboW
-            height: root.controlHeight
-            open: root.widgetsMenuOpen
-            dropped: widgetsCombo.dropped
-            highlighted: root.highlightedQuickActionKey === "widgets"
-            flashToken: root.highlightPulseToken
-            highlightHold: root.draggingKey === "widgets"
-            onClicked: {
-                if (root._widgetsSlot && root._widgetsSlot._grab) root._widgetsSlot._grab()
-                root.widgetsMenuOpen = !root.widgetsMenuOpen
-            }
+        StripEdge {
+            anchors.left: parent.left
+            forward: false
+            active: root.expanded && root._stripCanBack
+        }
+
+        StripEdge {
+            anchors.right: parent.right
+            forward: true
+            active: root.expanded && root._stripCanForward
         }
     }
 

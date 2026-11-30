@@ -1,4 +1,6 @@
 import QtQuick 2.15
+import QtQuick.Window 2.15
+import Qt5Compat.GraphicalEffects
 import kqml_types 1.0
 
 Item {
@@ -25,13 +27,16 @@ Item {
     property bool confirmed: true
     property color headerTint: "transparent"
     property bool showAccentBar: true
+    property url iconSource: ""
+    readonly property bool _hasIcon: iconSource.toString() !== ""
     property bool uniformBody: false
     property bool scrollIntoViewOnExpand: true
     default property alias contentData: contentColumn.data
     property alias headerActions: headerActionsRow.data
     readonly property int _headerH: Math.round(36 * AppPalette.scale)
     readonly property int headerActionSize: _headerH
-    readonly property bool _bodyShown: expandable && (!collapsible || expanded)
+    readonly property bool bodyShown: expandable && (!collapsible || expanded)
+    readonly property bool bodyRevealed: island.height > root._headerH + 0.5
 
     // ── Sticky header ─────────────────────────────────────────────────────
     // When an expanded group is taller than the viewport, its header floats down
@@ -41,7 +46,7 @@ Item {
     // on the group's own height change.
     property var _flick: null
     readonly property real _stickyHeaderY: {
-        if (!_flick || !root._bodyShown)
+        if (!_flick || !root.bodyShown)
             return 0
         var _dep = _flick.contentY + _flick.contentHeight   // re-eval on scroll / layout
         var vpY = root.mapToItem(_flick, 0, 0).y            // group top in the viewport
@@ -51,7 +56,7 @@ Item {
     // Fade the (sticky) header out over the last header-height of the group, so it
     // dissolves as the group's content scrolls past the top instead of jumping off.
     readonly property real _headerFade: {
-        if (!_flick || !root._bodyShown)
+        if (!_flick || !root.bodyShown)
             return 1
         var _dep = _flick.contentY + _flick.contentHeight
         var bottomVp = root.mapToItem(_flick, 0, island.height).y   // group bottom in viewport
@@ -59,7 +64,7 @@ Item {
     }
     readonly property bool _pinningToTop: scrollIntoViewAnim.running
     readonly property real _headerTopInFlick: {
-        if (!_flick || !root._bodyShown)
+        if (!_flick || !root.bodyShown)
             return 1e6
         var _dep = _flick.contentY + _flick.contentHeight
         var vpY = root.mapToItem(_flick, 0, 0).y
@@ -347,11 +352,13 @@ Item {
         readonly property color _bottomColor: !root.confirmed
                 ? AppPalette.dangerBg
                 : (root.uniformBody ? island._headerColor
-                                    : (root._bodyShown ? AppPalette.bgDeep : island._headerColor))
+                                    : (root.bodyShown ? AppPalette.bgDeep : island._headerColor))
 
-        height: root._bodyShown
+        height: root.bodyShown
                 ? headerRow.height + Tokens.spaceSm + bodyCol.implicitHeight + root.contentPadding
                 : headerRow.height
+
+        KTutorialAnchor { key: "settings.group." + root.stateKey }
 
         Behavior on height {
             enabled: root.bodyAnimated
@@ -362,8 +369,8 @@ Item {
         // (header colour → content bg), not spread over the whole group.
         // Non-linear: two curved mid-stops make the header colour decay FAST near
         // the top, then ease into the content bg (ease-out, not a straight blend).
-        readonly property real _seamStart: Math.min(1, headerRow.height / Math.max(1, height))
-        readonly property real _seamEnd: Math.min(1, (headerRow.height * 1.5) / Math.max(1, height))
+        readonly property real _seamStart: Math.min(1, headerRow.height / Math.max(1, islandFill.height))
+        readonly property real _seamEnd: Math.min(1, (headerRow.height * 1.5) / Math.max(1, islandFill.height))
         readonly property real _seamSpan: _seamEnd - _seamStart
         function _mix(a, b, t) {
             return Qt.rgba(a.r + (b.r - a.r) * t,
@@ -372,25 +379,35 @@ Item {
                            a.a + (b.a - a.a) * t)
         }
 
-        gradient: Gradient {
-            GradientStop { position: 0.0;               color: island._headerColor
-                Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } } }
-            GradientStop { position: island._seamStart; color: island._headerColor
-                Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } } }
-            GradientStop {
-                position: island._seamStart + island._seamSpan * 0.25
-                color: island._mix(island._headerColor, island._bottomColor, 0.58)
-                Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
+        color: "transparent"
+
+        Rectangle {
+            id: islandFill
+            y: root._stickyHeaderY
+            width: parent.width
+            height: Math.max(0, parent.height - root._stickyHeaderY)
+            radius: island.radius
+
+            gradient: Gradient {
+                GradientStop { position: 0.0;               color: island._headerColor
+                    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } } }
+                GradientStop { position: island._seamStart; color: island._headerColor
+                    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } } }
+                GradientStop {
+                    position: island._seamStart + island._seamSpan * 0.25
+                    color: island._mix(island._headerColor, island._bottomColor, 0.58)
+                    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                }
+                GradientStop {
+                    position: island._seamStart + island._seamSpan * 0.55
+                    color: island._mix(island._headerColor, island._bottomColor, 0.91)
+                    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                }
+                GradientStop { position: island._seamEnd;   color: island._bottomColor
+                    Behavior on color { ColorAnimation { duration: Anim.disclosureMs; easing.type: Anim.disclosureEasing } } }
+                GradientStop { position: 1.0;               color: island._bottomColor
+                    Behavior on color { ColorAnimation { duration: Anim.disclosureMs; easing.type: Anim.disclosureEasing } } }
             }
-            GradientStop {
-                position: island._seamStart + island._seamSpan * 0.55
-                color: island._mix(island._headerColor, island._bottomColor, 0.91)
-                Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
-            }
-            GradientStop { position: island._seamEnd;   color: island._bottomColor
-                Behavior on color { ColorAnimation { duration: Anim.disclosureMs; easing.type: Anim.disclosureEasing } } }
-            GradientStop { position: 1.0;               color: island._bottomColor
-                Behavior on color { ColorAnimation { duration: Anim.disclosureMs; easing.type: Anim.disclosureEasing } } }
         }
 
         // ── Header row (sticky — floats to stay at the viewport top) ────────
@@ -411,7 +428,7 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 visible: root._stickyHeaderY > 0
-                color: AppPalette.bg
+                color: "transparent"
 
                 Rectangle {
                     anchors.fill: parent
@@ -446,8 +463,38 @@ Item {
 
             KFocusRing { id: focusRing; radius: Tokens.radiusLg }
 
+            Item {
+                visible: root._hasIcon
+                width: Tokens.iconLg
+                height: Tokens.iconLg
+                anchors.left: parent.left
+                anchors.leftMargin: Tokens.spaceMd
+                anchors.verticalCenter: parent.verticalCenter
+
+                Image {
+                    id: headerIconImage
+                    anchors.fill: parent
+                    source: root.iconSource
+                    sourceSize.width: Math.max(1, Math.round(width * Screen.devicePixelRatio))
+                    sourceSize.height: Math.max(1, Math.round(height * Screen.devicePixelRatio))
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    visible: false
+                }
+
+                ColorOverlay {
+                    anchors.fill: headerIconImage
+                    source: headerIconImage
+                    smooth: true
+                    color: !root.confirmed
+                           ? AppPalette.dangerBorder
+                           : (root.expanded ? AppPalette.accentBar : (headerMouse.containsMouse ? AppPalette.text : AppPalette.textSecond))
+                    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                }
+            }
+
             Rectangle {
-                visible: root.showAccentBar
+                visible: root.showAccentBar && !root._hasIcon
                 width: Math.round(4 * AppPalette.scale)
                 height: parent.height - Math.round(10 * AppPalette.scale)
                 radius: Math.round(2 * AppPalette.scale)
@@ -462,11 +509,13 @@ Item {
             Row {
                 id: headerTitleRow
                 anchors.fill: parent
-                anchors.leftMargin: root.showAccentBar ? Tokens.spaceXl : Tokens.spaceMd
+                anchors.leftMargin: root._hasIcon
+                                    ? Tokens.spaceMd + Tokens.iconLg + Tokens.spaceMd
+                                    : (root.showAccentBar ? Tokens.spaceXl : Tokens.spaceMd)
                 // Reserve room on the right for the header action buttons so the title never runs under them.
                 anchors.rightMargin: Tokens.spaceLg
                                      + (headerActionsRow.width > 0 ? headerActionsRow.width + Tokens.spaceMd : 0)
-                spacing: root.showAccentBar ? Tokens.spaceMd : Tokens.spaceSm
+                spacing: (root.showAccentBar || root._hasIcon) ? Tokens.spaceMd : Tokens.spaceSm
 
                 DisclosureIndicator {
                     anchors.verticalCenter: parent.verticalCenter
@@ -526,7 +575,7 @@ Item {
             x: root.contentPadding
             width: island.width - 2 * root.contentPadding
             spacing: Tokens.spaceSm
-            enabled: root._bodyShown
+            enabled: root.bodyShown
 
             Text {
                 id: descriptionLabel
@@ -553,7 +602,7 @@ Item {
         height: island.height - root._stickyHeaderY
         color: "transparent"
         radius: island.radius
-        border.width: (!root.confirmed || root._bodyShown) ? 1 : 0
+        border.width: (!root.confirmed || root.bodyShown) ? 1 : 0
         border.color: root.confirmed ? AppPalette.groupBorder : AppPalette.dangerBorder
     }
 }

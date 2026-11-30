@@ -108,12 +108,17 @@ property bool quickActionLayoutsEnabled: true
 property bool quickActionConnectionStatusEnabled: true
 property bool quickActionLoggingEnabled: true
 property bool quickActionBottomTrackEnabled: true
+property bool quickActionContactEnabled: true
+property bool quickActionMissionEnabled: true
+property bool quickActionAutopilotEnabled: true
 property bool quickActionProfilesEnabled: true
+property bool quickActionNodesEnabled: true
 property bool quickActionWidgetsEnabled: true
 property bool quickActionConsoleEnabled: true
 property bool quickActionSecondWindowEnabled: true
 property bool quickActionPowerOffEnabled: false
 property bool quickActionInputLockEnabled: true
+property bool quickActionTutorialEnabled: true
 
 property bool inputLocked: false
 
@@ -128,11 +133,12 @@ function toggleInputLock() { setInputLocked(!inputLocked) }
 property string quickActionDraggingKey: ""
 
 readonly property var quickActionKeys: {
-    var base = ["connections", "logging", "layouts", "widgets", "console", "bottomTrack", "profiles", "inputLock"]
+    var base = ["connections", "logging", "layouts", "widgets", "console", "bottomTrack", "contact", "mission", "autopilot", "profiles", "nodes", "inputLock"]
     if (Qt.platform.os !== "android" && Qt.platform.os !== "ios")
         base.push("secondWindow")   // desktop-only; mobile drops it on normalize
     if (Qt.platform.os === "linux" || (typeof manualTesting !== "undefined" && manualTesting === true))
         base.push("powerOff")       // Ubuntu build (or any platform under MANUAL_TESTING)
+    base.push("tutorial")
     return base
 }
 
@@ -143,10 +149,15 @@ property var quickActionOrderModel: ListModel {
     ListElement { key: "widgets" }
     ListElement { key: "console" }
     ListElement { key: "bottomTrack" }
+    ListElement { key: "contact" }
+    ListElement { key: "mission" }
+    ListElement { key: "autopilot" }
     ListElement { key: "profiles" }
+    ListElement { key: "nodes" }
     ListElement { key: "inputLock" }
     ListElement { key: "secondWindow" }
     ListElement { key: "powerOff" }
+    ListElement { key: "tutorial" }
 }
 
 function normalizeQuickActionOrder(list) {
@@ -164,6 +175,14 @@ function normalizeQuickActionOrder(list) {
                 out.splice(out.indexOf("connections") + 1, 0, "logging")   // keep logging right after devices
             else if (quickActionKeys[j] === "console" && out.indexOf("widgets") !== -1)
                 out.splice(out.indexOf("widgets") + 1, 0, "console")   // keep console right after widgets
+            else if (quickActionKeys[j] === "contact" && out.indexOf("bottomTrack") !== -1)
+                out.splice(out.indexOf("bottomTrack") + 1, 0, "contact")   // keep the contact pin right after bottom-track editing
+            else if (quickActionKeys[j] === "mission" && out.indexOf("contact") !== -1)
+                out.splice(out.indexOf("contact") + 1, 0, "mission")
+            else if (quickActionKeys[j] === "autopilot" && out.indexOf("mission") !== -1)
+                out.splice(out.indexOf("mission") + 1, 0, "autopilot")
+            else if (quickActionKeys[j] === "nodes" && out.indexOf("profiles") !== -1)
+                out.splice(out.indexOf("profiles") + 1, 0, "nodes")
             else if (quickActionKeys[j] === "inputLock" && out.indexOf("secondWindow") !== -1)
                 out.splice(out.indexOf("secondWindow"), 0, "inputLock") // keep the lock right before the second window
             else
@@ -220,7 +239,7 @@ property Connections _reconnectLinkConn: Connections {
     target: (typeof linkManagerWrapper !== "undefined") ? linkManagerWrapper : null
     ignoreUnknownSignals: true
     function onLinkOpened(uuid) { store.addRememberedLink(uuid) }
-    function onLinkRemoved(uuid) { store.removeRememberedLink(uuid) }
+    function onLinkRemoved(uuid) { store.removeRememberedLink(uuid); store.forgetVideoSource(uuid) }
 }
 
 property Connections _reconnectModelConn: Connections {
@@ -258,10 +277,8 @@ function saveRememberedLinks() {
     var arr = rememberedLinks || []
     var keepSet = {}
     if (typeof linkManagerWrapper !== "undefined" && linkManagerWrapper) {
-        var pinned = linkManagerWrapper.pinnedUuids()
-        for (var i = 0; i < pinned.length; ++i) keepSet[pinned[i]] = true
-        var serial = linkManagerWrapper.serialUuids()
-        for (var k = 0; k < serial.length; ++k) keepSet[serial[k]] = true
+        var rememberable = linkManagerWrapper.rememberableUuids()
+        for (var i = 0; i < rememberable.length; ++i) keepSet[rememberable[i]] = true
     }
     var keep = []
     for (var j = 0; j < arr.length; ++j)
@@ -281,26 +298,53 @@ function toggleRememberedLinks() {
     if (typeof linkManagerWrapper === "undefined" || !linkManagerWrapper) return
     var arr = rememberedLinks || []
 
-    var closed = [], open = []
+    var closedDevices = [], closedVideo = [], open = []
     for (var i = 0; i < arr.length; ++i) {
         var s = linkManagerWrapper.linkState(arr[i])
-        if (s === 0) closed.push(arr[i])
+        if (s === 0) {
+            if (linkManagerWrapper.linkTypeOf(arr[i]) === 4) closedVideo.push(arr[i])
+            else closedDevices.push(arr[i])
+        }
         else if (s === 1 || s === 2) open.push(arr[i])
     }
-    if (!closed.length && !open.length) return
+    if (!closedDevices.length && !closedVideo.length && !open.length) return
 
-    if (closed.length) {
+    if (closedDevices.length || closedVideo.length) {
         var hadFile = typeof core !== "undefined" && core && core.openedFilePath && core.openedFilePath.length > 0
-        if (!open.length && typeof core !== "undefined" && core && typeof core.closeLogFile === "function")
+        if (closedDevices.length && !open.length && typeof core !== "undefined" && core && typeof core.closeLogFile === "function")
             core.closeLogFile()
         if (!hadFile)
-            for (var j = 0; j < closed.length; ++j)
-                linkManagerWrapper.reopenLink(closed[j])
+            for (var j = 0; j < closedDevices.length; ++j)
+                linkManagerWrapper.reopenLink(closedDevices[j])
+        for (var v = 0; v < closedVideo.length; ++v)
+            linkManagerWrapper.reopenLink(closedVideo[v])
     } else {
         for (var k = 0; k < open.length; ++k)
             linkManagerWrapper.closeLink(open[k])
     }
 }
+function discoverLanDevices() {
+    if (typeof linkDiscovery === "undefined" || !linkDiscovery || linkDiscovery.running) return
+    linkDiscovery.start()
+}
+
+property Connections _lanDiscoveryConn: Connections {
+    target: (typeof linkDiscovery !== "undefined") ? linkDiscovery : null
+    ignoreUnknownSignals: true
+    function onFinished(deviceCount) {
+        if (deviceCount <= 0) {
+            notifications.info(qsTr("No KOGGER devices found in the local network"))
+            return
+        }
+        linkDiscovery.adoptAll(false)
+        var names = []
+        var found = linkDiscovery.found || []
+        for (var i = 0; i < found.length; ++i)
+            names.push(found[i].label + " @ " + found[i].address)
+        notifications.info(qsTr("Found %1: %2").arg(names.length).arg(names.join(", ")))
+    }
+}
+
 property string hotkeysRevealKey: ""
 property int hotkeysRevealNonce: 0
 // Live reference to the HotkeysDialog while it's open (set by the dialog
@@ -333,6 +377,12 @@ property bool globalPopupFullscreen: false
 property var layouts: []
 readonly property bool hasLayouts: layouts.length > 0
 property int activeLayoutIndex: 0
+property bool tutorialLayoutActive: false
+property int _tutorialReturnLayoutIndex: -1
+property int _tutorialReturnMaximizedPos: -1
+property int _tutorialReturnActivePos: -1
+property var _tutorialReturnPopupStates: []
+property var _tutorialReturnGroups: ({})
 property var settingsGroupExpandedMap: ({})
 property var fullscreenPopupSourceByHost: ({})
 property var fullscreenPopupStateByHost: ({})
@@ -444,8 +494,23 @@ property var globalPopupState: ({
 
 property bool bottomTrackEditorOpen: false
 property var btEditPopupState: ({ x: -1, y: -1 })
+property bool autopilotPopupOpen: false
+property var autopilotPopupState: ({ x: -1, y: -1 })
+readonly property bool autopilotOnline: (typeof deviceManagerWrapper !== "undefined" && deviceManagerWrapper) ? deviceManagerWrapper.autopilotOnline : false
+property bool _autopilotWasOnline: false
+property bool _autopilotDismissed: false
+property bool _autopilotAutoOpening: false
+onAutopilotOnlineChanged: {
+    if (autopilotOnline && !_autopilotWasOnline && quickActionAutopilotEnabled && !_autopilotDismissed && !autopilotPopupOpen) {
+        _autopilotAutoOpening = true
+        autopilotPopupOpen = true
+        _autopilotAutoOpening = false
+    }
+    _autopilotWasOnline = autopilotOnline
+}
 
 property bool profilesPopupOpen: false
+property bool nodesConfiguratorOpen: false
 property var settingsProfiles: []
 property var profilesPopupState: ({ x: -1, y: -1 })
 
@@ -1008,7 +1073,7 @@ function widgetStackIds() {
 }
 
 function widgetStackRank(id) {
-    return Math.max(0, Math.min(widgetStackSlots - 1, widgetInstance(id).z))
+    return Math.max(0, Math.min(Math.min(widgetStackSlots, ZOrder.widgetBandLevels) - 1, widgetInstance(id).z))
 }
 
 function widgetBringToFront(id) {
@@ -1180,7 +1245,14 @@ function _reconcileWidgetMaps() {
 }
 
 onBottomTrackEditorOpenChanged: layoutStore.bottomTrackEditorOpenStored = bottomTrackEditorOpen
+onAutopilotPopupOpenChanged: {
+    if (_autopilotAutoOpening)
+        return
+    _autopilotDismissed = !autopilotPopupOpen && autopilotOnline
+    layoutStore.autopilotPopupOpenStored = autopilotPopupOpen
+}
 onProfilesPopupOpenChanged: layoutStore.profilesPopupOpenStored = profilesPopupOpen
+onNodesConfiguratorOpenChanged: layoutStore.nodesConfiguratorOpenStored = nodesConfiguratorOpen
 
 readonly property real splitterThickness: 0
 readonly property real minPaneSize: 120
@@ -1198,13 +1270,16 @@ property Settings scene3dPersistedSettings: Settings {
     property bool navigationViewButton: false
     property bool useAngleButton: false
     property bool trackLastDataButton: false
+    property bool smoothFollowButton: true
 }
 property alias navigationViewEnabled: scene3dPersistedSettings.navigationViewButton
 property alias useAngleEnabled: scene3dPersistedSettings.useAngleButton
 property alias trackLastDataEnabled: scene3dPersistedSettings.trackLastDataButton
+property alias smoothFollowEnabled: scene3dPersistedSettings.smoothFollowButton
 
 onNavigationViewEnabledChanged: Scene3dToolBarController.onNavigatorLocationButtonChanged(navigationViewEnabled)
 onUseAngleEnabledChanged: Scene3dToolBarController.onUseAngleLocationButtonChanged(useAngleEnabled)
+onSmoothFollowEnabledChanged: Scene3dToolBarController.onSmoothFollowChanged(smoothFollowEnabled)
 onTrackLastDataEnabledChanged: Scene3dToolBarController.onTrackLastDataCheckButtonCheckedChanged(trackLastDataEnabled)
 
 property Settings scene3dLayerVisibility: Settings {
@@ -1214,11 +1289,175 @@ property Settings scene3dLayerVisibility: Settings {
     property bool bottomTrackCheckButton: false
     property bool isobathsCheckButton: false
     property bool mosaicViewCheckButton: false
+    property bool usblCheckButton: false
+    property bool usblBeaconTrackDots: false
+    property bool usblHeadTrackDots: false
+    property bool usblSignalDetails: true
+    property bool usblMessageBytes: true
+    property bool missionRunCheckButton: false
 }
 property alias boatTrackVisible:   scene3dLayerVisibility.boatTrackCheckButton
 property alias bottomTrackVisible: scene3dLayerVisibility.bottomTrackCheckButton
 property alias isobathsVisible:    scene3dLayerVisibility.isobathsCheckButton
 property alias mosaicVisible:      scene3dLayerVisibility.mosaicViewCheckButton
+property alias usblVisible:        scene3dLayerVisibility.usblCheckButton
+property alias usblBeaconTrackDots: scene3dLayerVisibility.usblBeaconTrackDots
+property alias usblHeadTrackDots:   scene3dLayerVisibility.usblHeadTrackDots
+property alias usblSignalDetails:   scene3dLayerVisibility.usblSignalDetails
+property alias usblMessageBytes:    scene3dLayerVisibility.usblMessageBytes
+
+readonly property bool usblLayerActive: developerMode && usblVisible
+
+property Settings usblDiagSettings: Settings {
+    id: usblDiagSettings
+    category: "main/usblDiag"
+    property bool antennaLine: true
+    property real misfitMax: 0.065
+    property real ampMax: 0.051
+    property real phaseMax: 0.019
+    property real altMinDb: 1.4
+    property real levelMinDb: -6.0
+    property bool levelAbsolute: false
+}
+property alias usblAntennaDiag:     usblDiagSettings.antennaLine
+property alias usblDiagMisfitMax:   usblDiagSettings.misfitMax
+property alias usblDiagAmpMax:      usblDiagSettings.ampMax
+property alias usblDiagPhaseMax:    usblDiagSettings.phaseMax
+property alias usblDiagAltMinDb:    usblDiagSettings.altMinDb
+property alias usblDiagLevelMinDb:  usblDiagSettings.levelMinDb
+property alias usblDiagLevelAbsolute: usblDiagSettings.levelAbsolute
+
+readonly property bool usblAntennaDiagActive: developerMode && usblAntennaDiag
+readonly property var usblDiagThresholds: ({
+    misfit:  usblDiagMisfitMax,
+    amp:     usblDiagAmpMax,
+    phase:   usblDiagPhaseMax,
+    altDb:   usblDiagAltMinDb,
+    levelDb: usblDiagLevelMinDb
+})
+
+function resetUsblDiagThresholds() {
+    var t = DataFieldCatalog.usblDiagDefaults()
+    usblDiagMisfitMax  = t.misfit
+    usblDiagAmpMax     = t.amp
+    usblDiagPhaseMax   = t.phase
+    usblDiagAltMinDb   = t.altDb
+    usblDiagLevelMinDb = t.levelDb
+}
+
+property alias missionRunVisible:  scene3dLayerVisibility.missionRunCheckButton
+
+property Settings missionRunPrefs: Settings {
+    id: missionRunPrefs
+    category: "scene3d/missionRun"
+    property bool showFence: true
+    property bool showRally: true
+    property bool showHome: true
+    property bool showVehicleLine: true
+    property bool showLabels: true
+    property string aheadColor: "#3B82F6"
+    property string currentColor: "#FACC15"
+    property string doneColor: "#94A3B8"
+    property real routeWidth: 2.5
+    property real currentWidth: 3.5
+}
+property alias missionRunShowFence:       missionRunPrefs.showFence
+property alias missionRunShowRally:       missionRunPrefs.showRally
+property alias missionRunShowHome:        missionRunPrefs.showHome
+property alias missionRunShowVehicleLine: missionRunPrefs.showVehicleLine
+property alias missionRunShowLabels:      missionRunPrefs.showLabels
+property alias missionRunAheadColor:      missionRunPrefs.aheadColor
+property alias missionRunCurrentColor:    missionRunPrefs.currentColor
+property alias missionRunDoneColor:       missionRunPrefs.doneColor
+property alias missionRunRouteWidth:      missionRunPrefs.routeWidth
+property alias missionRunCurrentWidth:    missionRunPrefs.currentWidth
+readonly property var missionRunViewDefaults: ({
+    showFence: true, showRally: true, showHome: true, showVehicleLine: true, showLabels: true,
+    aheadColor: "#3B82F6", currentColor: "#FACC15", doneColor: "#94A3B8",
+    routeWidth: 2.5, currentWidth: 3.5
+})
+function resetMissionRunView() {
+    const defaults = missionRunViewDefaults
+    for (const key in defaults)
+        missionRunPrefs[key] = defaults[key]
+}
+
+property Settings missionRunBehaviour: Settings {
+    id: missionRunBehaviour
+    category: "main/missionRun"
+    property bool readAutomatically: true
+    property bool restartAfterUpload: true
+}
+property alias missionRunReadAutomatically:  missionRunBehaviour.readAutomatically
+property alias missionRunRestartAfterUpload: missionRunBehaviour.restartAfterUpload
+
+property Settings goToPrefs: Settings {
+    id: goToPrefs
+    category: "main/goTo"
+    property real speed: 0
+    property int arrival: 0
+}
+property alias goToSpeed:   goToPrefs.speed
+property alias goToArrival: goToPrefs.arrival
+
+property Settings autopilotCardPrefs: Settings {
+    id: autopilotCardPrefs
+    category: "main/autopilotCard"
+    property string hiddenButtons: "[]"
+    property real cardOpacity: 1.0
+    property real cardScale: 1.0
+}
+readonly property var autopilotCardHidden: {
+    var list = []
+    try { list = JSON.parse(autopilotCardPrefs.hiddenButtons) } catch (e) { list = [] }
+    return Array.isArray(list) ? list : []
+}
+readonly property real autopilotCardOpacityMin: 0.3
+readonly property real autopilotCardOpacity: Math.max(autopilotCardOpacityMin, Math.min(1, autopilotCardPrefs.cardOpacity))
+readonly property var autopilotCardScales: [0.7, 0.8, 0.9, 1.0, 1.1, 1.2]
+readonly property real autopilotCardScale: {
+    var stored = Number(autopilotCardPrefs.cardScale)
+    for (var i = 0; i < autopilotCardScales.length; ++i)
+        if (Math.abs(autopilotCardScales[i] - stored) < 0.001) return autopilotCardScales[i]
+    return 1.0
+}
+readonly property bool autopilotCardPreview: settingsPanelOpen && settingsSubPageActive && settingsSubPageKind === "autopilot"
+property string autopilotCardRevealKey: ""
+property int autopilotCardRevealNonce: 0
+readonly property bool autopilotCardIsDefault: autopilotCardHidden.length === 0 && autopilotCardOpacity === 1 && autopilotCardScale === 1
+
+function autopilotCardButtonShown(key) {
+    return autopilotCardHidden.indexOf(key) < 0
+}
+function setAutopilotCardButtonShown(key, shown) {
+    var list = autopilotCardHidden.filter(function(k) { return k !== key })
+    if (!shown) list.push(key)
+    autopilotCardPrefs.hiddenButtons = JSON.stringify(list)
+    autopilotCardRevealKey = key
+    autopilotCardRevealNonce += 1
+}
+function setAutopilotCardOpacity(value) {
+    autopilotCardPrefs.cardOpacity = Math.round(Math.max(autopilotCardOpacityMin, Math.min(1, value)) * 100) / 100
+}
+function setAutopilotCardScale(value) {
+    autopilotCardPrefs.cardScale = value
+}
+function resetAutopilotCard() {
+    autopilotCardPrefs.hiddenButtons = "[]"
+    autopilotCardPrefs.cardOpacity = 1.0
+    autopilotCardPrefs.cardScale = 1.0
+}
+
+property Binding _missionRunReadBinding: Binding {
+    target: (typeof missionRun !== "undefined") ? missionRun : null
+    property: "readAutomatically"
+    value: store.missionRunReadAutomatically
+}
+property Binding _missionRestartBinding: Binding {
+    target: (typeof deviceManagerWrapper !== "undefined") ? deviceManagerWrapper : null
+    property: "restartMissionAfterUpload"
+    value: store.missionRunRestartAfterUpload
+}
 
 property Settings videoStore: Settings {
     id: videoStore
@@ -1291,6 +1530,7 @@ readonly property bool isobathsStatusActive: developerMode && isobathsStatusMoni
 readonly property bool mosaicStatusActive: developerMode && mosaicStatusMonitor
 
 readonly property int developerUnlockTaps: 5
+readonly property var developerSettingsSubPages: ["servoPanel", "standPanel", "developer"]
 
 onDeveloperModeChanged: {
     if (!developerMode) {
@@ -1298,10 +1538,7 @@ onDeveloperModeChanged: {
             setWidgetShown(servoPanelId, false)
         if (widgetShown(standPanelId))
             setWidgetShown(standPanelId, false)
-        if (settingsSubPageActive
-                && (settingsSubPageKind === "servoPanel"
-                    || settingsSubPageKind === "standPanel"
-                    || settingsSubPageKind === "developer"))
+        if (settingsSubPageActive && developerSettingsSubPages.indexOf(settingsSubPageKind) >= 0)
             closeActiveSettingsSubPage()
     }
     _syncServoPanelAuto()
@@ -1467,6 +1704,8 @@ property Settings consolePersist: Settings {
     property int consFontSize: 13
     property bool protoBinConsoled: false
     property bool nmeaConsoled: true
+    property bool mavlinkConsoled: false
+    property bool usblConsoled: false
 }
 
 property alias consoleColorize: consolePersist.consColorize
@@ -1480,6 +1719,8 @@ readonly property int consoleMaxRowsMax: 4000
 readonly property int consoleMaxRowsDefault: 1500
 property alias consoleProtoBin: consolePersist.protoBinConsoled
 property alias consoleNmea: consolePersist.nmeaConsoled
+property alias consoleMavlink: consolePersist.mavlinkConsoled
+property alias consoleUsbl: consolePersist.usblConsoled
 
 function applyConsoleMaxRows() {
     if (typeof core !== "undefined" && core)
@@ -1491,11 +1732,15 @@ function applyConsoleProtoToggles() {
         return
     deviceManagerWrapper.setProtoBinConsoled(consoleProtoBin)
     deviceManagerWrapper.setNmeaConsoled(consoleNmea)
+    deviceManagerWrapper.setMavlinkConsoled(consoleMavlink)
+    deviceManagerWrapper.setUsblConsoled(consoleUsbl)
 }
 
 onConsoleMaxRowsChanged: applyConsoleMaxRows()
 onConsoleProtoBinChanged: applyConsoleProtoToggles()
 onConsoleNmeaChanged: applyConsoleProtoToggles()
+onConsoleMavlinkChanged: applyConsoleProtoToggles()
+onConsoleUsblChanged: applyConsoleProtoToggles()
 
 property Settings exportPersist: Settings {
     id: exportPersist
@@ -1525,8 +1770,14 @@ property Settings mosaicThemePersist: Settings {
     category: "scene3d/mosaic"
     property int mosaicTheme: 0
 }
+property Settings isobathsLegendPersist: Settings {
+    id: isobathsLegendPersist
+    category: "scene3d/isobaths"
+    property bool isobathsLegendVisible: true
+}
 property alias isobathsThemeIndex: isobathsThemePersist.isobathsTheme
 property alias mosaicThemeIndex: mosaicThemePersist.mosaicTheme
+property alias isobathsLegendVisible: isobathsLegendPersist.isobathsLegendVisible
 
 function applyLayerThemesToControllers() {
     if (typeof IsobathsViewControlMenuController !== "undefined" && IsobathsViewControlMenuController)
@@ -1565,6 +1816,11 @@ onMosaicVisibleChanged: {
     MosaicViewControlMenuController.onUpdateStateChanged(mosaicVisible)
     MosaicViewControlMenuController.onVisibilityChanged(mosaicVisible)
 }
+onUsblLayerActiveChanged: {
+    Scene3dToolBarController.onUsblLayerVisibilityChanged(usblLayerActive)
+}
+onUsblBeaconTrackDotsChanged: Scene3dToolBarController.onUsblBeaconTrackDotsChanged(usblBeaconTrackDots)
+onUsblHeadTrackDotsChanged:   Scene3dToolBarController.onUsblHeadTrackDotsChanged(usblHeadTrackDots)
 
 function initLayerVisibilityControllers() {
     BoatTrackControlMenuController.onVisibilityCheckBoxCheckedChanged(boatTrackVisible)
@@ -1574,6 +1830,9 @@ function initLayerVisibilityControllers() {
     IsobathsViewControlMenuController.onIsobathsVisibilityCheckBoxCheckedChanged(isobathsVisible)
     MosaicViewControlMenuController.onVisibilityChanged(mosaicVisible)
     MosaicViewControlMenuController.onUpdateStateChanged(mosaicVisible)
+    Scene3dToolBarController.onUsblLayerVisibilityChanged(usblLayerActive)
+    Scene3dToolBarController.onUsblBeaconTrackDotsChanged(usblBeaconTrackDots)
+    Scene3dToolBarController.onUsblHeadTrackDotsChanged(usblHeadTrackDots)
     pushMosaicChannelsFromCore()
 }
 
@@ -1653,8 +1912,12 @@ property Settings layoutStore: Settings {
     property bool quickActionConnectionStatusEnabledStored: true
     property bool quickActionLoggingEnabledStored: true
     property bool quickActionBottomTrackEnabledStored: true
+    property bool quickActionContactEnabledStored: true
+    property bool quickActionMissionEnabledStored: true
+    property bool quickActionAutopilotEnabledStored: true
     property bool quickActionProfilesEnabledStored: true
-    property string quickActionOrderStored: "connections,logging,layouts,bottomTrack,widgets,console,profiles,inputLock,secondWindow,powerOff"
+    property bool quickActionNodesEnabledStored: true
+    property string quickActionOrderStored: "connections,logging,layouts,bottomTrack,contact,widgets,console,profiles,inputLock,secondWindow,powerOff"
     property string rememberedLinksJson: "[]"
     property string selectedConnectionFilePathStored: ""
     property string layoutsJson: "[]"
@@ -1671,7 +1934,10 @@ property Settings layoutStore: Settings {
     property string settingsProfilesJson: "[]"
     property string profilesPopupStateJson: "{\"x\":-1,\"y\":-1}"
     property bool profilesPopupOpenStored: false
+    property bool nodesConfiguratorOpenStored: false
     property bool bottomTrackEditorOpenStored: false
+    property bool autopilotPopupOpenStored: false
+    property string autopilotPopupStateJson: "{\"x\":-1,\"y\":-1}"
     property string widgetsJson: "[]"
     property string widgetInstancesJson: "{}"
     property string widgetShownJson: "{}"
@@ -1688,6 +1954,7 @@ property Settings layoutStore: Settings {
     property bool quickActionSecondWindowEnabledStored: true
     property bool quickActionPowerOffEnabledStored: false
     property bool quickActionInputLockEnabledStored: true
+    property bool quickActionTutorialEnabledStored: true
     property bool secondaryWindowOpenStored: false
     property string secondaryWindowModeStored: ""
     property string liveEchogramStatesJson: "{}"
@@ -2165,9 +2432,21 @@ function openAimPanelSettings()     { _openSettingsSubPage("aimPanel") }
 function openUiSavingSettings()     { _openSettingsSubPage("uiSaving") }
 function openTgcSettings()          { _openSettingsSubPage("tgc") }
 function openCsvExportSettings()    { _openSettingsSubPage("csvExport") }
+function openKlfExportSettings()    { _openSettingsSubPage("klfExport") }
+function openSurfaceExportSettings() { _openSettingsSubPage("surfaceExport") }
 function openConsoleSettings()      { _openSettingsSubPage("console") }
 function openAboutSettings()        { _openSettingsSubPage("about") }
+function openControlsHelp()         { _openSettingsSubPage("controls") }
+function openTutorialsSettings()    { _openSettingsSubPage("tutorials") }
+function openAutopilotSettings()    { _openSettingsSubPage("autopilot") }
 function openDeveloperSettings()    { _openSettingsSubPage("developer") }
+function showSettingsSubPage(kind) {
+    if (!developerMode && developerSettingsSubPages.indexOf(kind) >= 0)
+        return
+    if (settingsPanelOpen && settingsSubPageActive && !echogramSettingsActive && settingsSubPageKind === kind)
+        return
+    _openSettingsSubPage(kind)
+}
 function openLicenseView(title, file) {
     licenseViewTitle = title
     licenseViewFile = file
@@ -2287,6 +2566,11 @@ function toggleConnectionsSettings() {
 function requestHotkeysReveal(key) {
     hotkeysRevealKey = typeof key === "string" ? key : ""
     hotkeysRevealNonce += 1
+}
+
+signal hotActionsExpandRequested(bool expanded)
+function setHotActionsExpanded(expanded) {
+    hotActionsExpandRequested(expanded === true)
 }
 
 function syncModePickerLeafId() {
@@ -2737,6 +3021,31 @@ function setProfilesPopupPosition(x, y, popupWidth, popupHeight) {
     layoutStore.profilesPopupStateJson = JSON.stringify(profilesPopupState)
 }
 
+function autopilotPopupPosition(popupWidth, popupHeight) {
+    var b = _btEditPopupBounds(popupWidth, popupHeight)
+    var s = autopilotPopupState || { x: -1, y: -1 }
+    var x = (typeof s.x === "number" && s.x >= 0) ? s.x : Math.round((b.minX + b.maxX) / 2)
+    var y = (typeof s.y === "number" && s.y >= 0) ? s.y : b.minY
+    return Qt.point(clamp(x, b.minX, b.maxX), clamp(y, b.minY, b.maxY))
+}
+
+function setAutopilotPopupPosition(x, y, popupWidth, popupHeight) {
+    var b = _btEditPopupBounds(popupWidth, popupHeight)
+    autopilotPopupState = { x: clamp(x, b.minX, b.maxX), y: clamp(y, b.minY, b.maxY) }
+    layoutStore.autopilotPopupStateJson = JSON.stringify(autopilotPopupState)
+}
+
+function loadAutopilotPopupPreferences() {
+    var parsed = { x: -1, y: -1 }
+    if (layoutStore.autopilotPopupStateJson && layoutStore.autopilotPopupStateJson !== "") {
+        try { parsed = JSON.parse(layoutStore.autopilotPopupStateJson) } catch (e) { parsed = { x: -1, y: -1 } }
+    }
+    autopilotPopupState = {
+        x: (typeof parsed.x === "number") ? parsed.x : -1,
+        y: (typeof parsed.y === "number") ? parsed.y : -1
+    }
+}
+
 function loadProfilesPopupPreferences() {
     var parsed = { x: -1, y: -1 }
     if (layoutStore.profilesPopupStateJson && layoutStore.profilesPopupStateJson !== "") {
@@ -3116,10 +3425,13 @@ function favoriteLayoutSnapshotFromNode(node, state) {
         if (leafId !== -1)
             snapshotState.leafIdToPaneId[String(leafId)] = paneId
 
+        var snapshotContentId = node.pane && node.pane.contentId ? String(node.pane.contentId) : ""
+
         return {
             type: "leaf",
             mode: normalizedPaneMode(node.pane ? node.pane.mode : node.mode),
-            paneId: paneId
+            paneId: paneId,
+            contentId: snapshotContentId
         }
     }
 
@@ -3165,7 +3477,8 @@ function normalizeFavoriteLayoutSnapshot(node, state) {
         return {
             type: "leaf",
             mode: normalizedPaneMode(node.mode),
-            paneId: snapshotState.nextPaneId
+            paneId: snapshotState.nextPaneId,
+            contentId: node.contentId ? String(node.contentId) : ""
         }
     }
 
@@ -3308,10 +3621,21 @@ function normalizeFavoriteLayoutEntry(rawEntry) {
                 normalizedStates[String(pk)] = v
         }
     }
+    var normalizedVideo = {}
+    if (rawEntry.videoOptions && typeof rawEntry.videoOptions === "object") {
+        for (var vk in rawEntry.videoOptions) {
+            if (!rawEntry.videoOptions.hasOwnProperty(vk))
+                continue
+            var opts = normalizedVideoOptions(rawEntry.videoOptions[vk])
+            if (opts)
+                normalizedVideo[String(vk)] = opts
+        }
+    }
     return {
         layout: normalizedLayout,
         popupLinks: normalizedLinks,
-        echogramStates: normalizedStates
+        echogramStates: normalizedStates,
+        videoOptions: normalizedVideo
     }
 }
 
@@ -3330,7 +3654,8 @@ function favoriteLayoutEntryFromCurrent() {
     return {
         layout: layoutSnapshot,
         popupLinks: favoritePopupLinksFromLeafMapping(snapshotState.leafIdToPaneId, fullscreenPopupSourceByHost),
-        echogramStates: echogramStatesForCurrentTree(snapshotState.leafIdToPaneId)
+        echogramStates: echogramStatesForCurrentTree(snapshotState.leafIdToPaneId),
+        videoOptions: videoOptionsForCurrentTree(snapshotState.leafIdToPaneId)
     }
 }
 
@@ -3370,9 +3695,71 @@ function writeActiveFavoriteEchogramState(paneId, s) {
     var states = (entry.echogramStates && typeof entry.echogramStates === "object")
         ? Object.assign({}, entry.echogramStates) : ({})
     states[String(paneId)] = s
-    next[idx] = { layout: entry.layout, popupLinks: entry.popupLinks, echogramStates: states }
+    next[idx] = { layout: entry.layout, popupLinks: entry.popupLinks, echogramStates: states,
+                  videoOptions: entry.videoOptions }
     layouts = next
     favoriteStateSaveTimer.restart()
+}
+
+function normalizedVideoOptions(raw) {
+    if (!raw || typeof raw !== "object")
+        return null
+
+    var out = {}
+    if (raw.fill !== undefined) {
+        var fill = Number(raw.fill)
+        out.fill = (fill === 1 || fill === 2) ? fill : 0
+    }
+    if (raw.resolution !== undefined)
+        out.resolution = raw.resolution === true
+
+    return Object.keys(out).length > 0 ? out : null
+}
+
+function videoOptionsForCurrentTree(leafIdToPaneId) {
+    var out = {}
+    if (!leafIdToPaneId)
+        return out
+    for (var leafKey in leafIdToPaneId) {
+        if (!leafIdToPaneId.hasOwnProperty(leafKey))
+            continue
+        var pane = paneByLeafId(layoutTree, parseInt(leafKey))
+        if (!pane || !pane.contentId)
+            continue
+        var opts = normalizedVideoOptions(videoOptionsByContent[pane.contentId])
+        if (opts)
+            out[String(leafIdToPaneId[leafKey])] = opts
+    }
+    return out
+}
+
+function seedVideoOptionsFromFavorite(entry, tree) {
+    if (!entry || !entry.videoOptions || !tree)
+        return
+
+    var panes = []
+    allLeafPanes(tree, panes)
+
+    var next = {}
+    for (var key in videoOptionsByContent)
+        next[key] = videoOptionsByContent[key]
+
+    var changed = false
+    for (var i = 0; i < panes.length; ++i) {
+        var pane = panes[i]
+        if (!pane || !pane.contentId)
+            continue
+        var opts = normalizedVideoOptions(entry.videoOptions[String(pane.paneId)])
+        if (!opts)
+            continue
+        next[pane.contentId] = opts
+        changed = true
+    }
+
+    if (changed) {
+        videoOptionsByContent = next
+        videoStore.optionsJson = JSON.stringify(next)
+    }
 }
 
 function captureEchogramState(plot, leafId, includeFavorite) {
@@ -3837,7 +4224,7 @@ function saveLayoutState() {
     layoutStore.nextLeafSerialStored = Math.max(nextLeafSerial, maxLeafIdInTree(layoutTree))
     layoutStore.nextSplitSerialStored = Math.max(nextSplitSerial, maxSplitIdInTree(layoutTree))
     layoutStore.activeLeafIdStored = activeLeafId
-    layoutStore.activeLayoutIndexStored = activeLayoutIndex
+    layoutStore.activeLayoutIndexStored = tutorialLayoutActive ? _tutorialReturnLayoutIndex : activeLayoutIndex
     layoutStore.settingsPushContentStored = settingsPushContent
     layoutStore.settingsSideStored = settingsSide
     layoutStore.rotateLayoutEnabledStored = rotateLayoutEnabled
@@ -3845,12 +4232,17 @@ function saveLayoutState() {
     layoutStore.quickActionConnectionStatusEnabledStored = quickActionConnectionStatusEnabled
     layoutStore.quickActionLoggingEnabledStored = quickActionLoggingEnabled
     layoutStore.quickActionBottomTrackEnabledStored = quickActionBottomTrackEnabled
+    layoutStore.quickActionContactEnabledStored = quickActionContactEnabled
+    layoutStore.quickActionMissionEnabledStored = quickActionMissionEnabled
+    layoutStore.quickActionAutopilotEnabledStored = quickActionAutopilotEnabled
     layoutStore.quickActionProfilesEnabledStored = quickActionProfilesEnabled
+    layoutStore.quickActionNodesEnabledStored = quickActionNodesEnabled
     layoutStore.quickActionWidgetsEnabledStored = quickActionWidgetsEnabled
     layoutStore.quickActionConsoleEnabledStored = quickActionConsoleEnabled
     layoutStore.quickActionSecondWindowEnabledStored = quickActionSecondWindowEnabled
     layoutStore.quickActionPowerOffEnabledStored = quickActionPowerOffEnabled
     layoutStore.quickActionInputLockEnabledStored = quickActionInputLockEnabled
+    layoutStore.quickActionTutorialEnabledStored = quickActionTutorialEnabled
     layoutStore.quickActionOrderStored = quickActionOrderCsv()
     layoutStore.selectedConnectionFilePathStored = selectedConnectionFilePath
     layoutStore.secondaryWindowOpenStored = secondaryWindowOpen
@@ -3865,12 +4257,17 @@ function restoreLayoutState() {
     quickActionConnectionStatusEnabled = layoutStore.quickActionConnectionStatusEnabledStored
     quickActionLoggingEnabled = layoutStore.quickActionLoggingEnabledStored
     quickActionBottomTrackEnabled = layoutStore.quickActionBottomTrackEnabledStored
+    quickActionContactEnabled = layoutStore.quickActionContactEnabledStored
+    quickActionMissionEnabled = layoutStore.quickActionMissionEnabledStored
+    quickActionAutopilotEnabled = layoutStore.quickActionAutopilotEnabledStored
     quickActionProfilesEnabled = layoutStore.quickActionProfilesEnabledStored
+    quickActionNodesEnabled = layoutStore.quickActionNodesEnabledStored
     quickActionWidgetsEnabled = layoutStore.quickActionWidgetsEnabledStored
     quickActionConsoleEnabled = layoutStore.quickActionConsoleEnabledStored
     quickActionSecondWindowEnabled = layoutStore.quickActionSecondWindowEnabledStored
     quickActionPowerOffEnabled = layoutStore.quickActionPowerOffEnabledStored
     quickActionInputLockEnabled = layoutStore.quickActionInputLockEnabledStored
+    quickActionTutorialEnabled = layoutStore.quickActionTutorialEnabledStored
     applyQuickActionOrder((layoutStore.quickActionOrderStored || "").split(","))
     selectedConnectionFilePath = layoutStore.selectedConnectionFilePathStored
     var storedSecondaryMode = layoutStore.secondaryWindowModeStored
@@ -3926,7 +4323,16 @@ function buildTreeFromFavoriteSnapshot(snapshot, state) {
 
     if (snapshot.type === "leaf") {
         state.paneNumber += 1
-        return makeLeaf(makePane(state.paneNumber, normalizedPaneMode(snapshot.mode)))
+        if (!state.usedContentIds)
+            state.usedContentIds = {}
+
+        var pane = makePane(state.paneNumber, normalizedPaneMode(snapshot.mode))
+        var reused = snapshot.contentId ? String(snapshot.contentId) : ""
+        if (reused.length && !state.usedContentIds[reused]) {
+            state.usedContentIds[reused] = true
+            pane.contentId = reused
+        }
+        return makeLeaf(pane)
     }
 
     if (snapshot.type === "split") {
@@ -3982,14 +4388,17 @@ function popupSourceMapFromFavoriteEntry(entry, targetTree) {
 function applyLayout(favoriteIndex) {
     if (favoriteIndex < 0 || favoriteIndex >= layouts.length)
         return
+    _applyLayoutEntry(layouts[favoriteIndex], favoriteIndex)
+}
 
-    var entry = layouts[favoriteIndex]
+function _applyLayoutEntry(entry, favoriteIndex) {
     var snapshot = favoriteLayoutSnapshotFromEntry(entry)
     if (!snapshot)
         return
 
     activeLayoutIndex = favoriteIndex
-    layoutStore.activeLayoutIndexStored = favoriteIndex
+    if (favoriteIndex >= 0)
+        layoutStore.activeLayoutIndexStored = favoriteIndex
 
     dragActive = false
     draggedLeafId = -1
@@ -4010,6 +4419,7 @@ function applyLayout(favoriteIndex) {
     var normalizedTree = normalizeAndFixPaneModes(renumberPanes(tree), false)
     layoutTree = normalizedTree
     seedLiveEchogramStatesFromFavorite(entry, normalizedTree)
+    seedVideoOptionsFromFavorite(entry, normalizedTree)
     fullscreenPopupSourceByHost = popupSourceMapFromFavoriteEntry(entry, normalizedTree)
     fullscreenPopupStateByHost = ({})
     sanitizeFullscreenPopupConfig()
@@ -4034,6 +4444,15 @@ function deleteLayoutAt(favoriteIndex) {
 
     layouts = nextFavorites
     saveFavoriteLayoutsState()
+
+    if (tutorialLayoutActive) {
+        if (favoriteIndex < _tutorialReturnLayoutIndex)
+            _tutorialReturnLayoutIndex -= 1
+        else if (favoriteIndex === _tutorialReturnLayoutIndex)
+            _tutorialReturnLayoutIndex = Math.min(favoriteIndex, layouts.length - 1)
+        layoutStore.activeLayoutIndexStored = _tutorialReturnLayoutIndex
+        return
+    }
 
     if (favoriteIndex === activeLayoutIndex) {
         applyLayout(Math.min(favoriteIndex, layouts.length - 1))
@@ -4070,7 +4489,7 @@ function createLayoutFromPreset(presetId) {
     var snapshot = favoriteLayoutSnapshotFromNode(tree, snapState)
     if (!snapshot)
         return
-    _appendLayoutAndEdit({ layout: snapshot, popupLinks: [], echogramStates: {} })
+    _appendLayoutAndEdit({ layout: snapshot, popupLinks: [], echogramStates: {}, videoOptions: {} })
 }
 
 function _appendLayoutAndEdit(entry) {
@@ -4095,15 +4514,79 @@ function _appendLayoutAndEdit(entry) {
 
 function openCreateLayoutSettings() { _openSettingsSubPage("createLayout") }
 
-function seedDefaultLayouts() {
-    var l1 = {
+function _standardLayoutEntry() {
+    return {
         layout: {
             type: "split", orientation: "vertical", ratio: 0.5,
             first:  { type: "leaf", mode: "3D", paneId: 1 },
             second: { type: "leaf", mode: "2D", paneId: 2 }
         },
-        popupLinks: [], echogramStates: {}
+        popupLinks: [], echogramStates: {}, videoOptions: {}
     }
+}
+
+function _leafPosition(leafId) {
+    var ids = []
+    allLeafIds(layoutTree, ids)
+    return ids.indexOf(leafId)
+}
+
+function _leafAtPosition(pos) {
+    var ids = []
+    allLeafIds(layoutTree, ids)
+    return pos >= 0 && pos < ids.length ? ids[pos] : -1
+}
+
+function enterTutorialLayout() {
+    if (tutorialLayoutActive)
+        return
+    _tutorialReturnLayoutIndex = activeLayoutIndex
+    _tutorialReturnMaximizedPos = maximizedLeafId !== -1 ? _leafPosition(maximizedLeafId) : -1
+    _tutorialReturnActivePos = _leafPosition(activeLeafId)
+    var popupStates = []
+    for (var hostKey in fullscreenPopupStateByHost) {
+        if (!Object.prototype.hasOwnProperty.call(fullscreenPopupStateByHost, hostKey))
+            continue
+        var pos = _leafPosition(parseLeafId(hostKey))
+        if (pos !== -1)
+            popupStates.push({ pos: pos, state: fullscreenPopupStateByHost[hostKey] })
+    }
+    _tutorialReturnPopupStates = popupStates
+    _tutorialReturnGroups = Object.assign({}, settingsGroupExpandedMap)
+    tutorialLayoutActive = true
+    _applyLayoutEntry(_standardLayoutEntry(), -1)
+}
+
+function leaveTutorialLayout() {
+    if (!tutorialLayoutActive)
+        return
+    tutorialLayoutActive = false
+    var idx = _tutorialReturnLayoutIndex
+    applyLayout(idx >= 0 && idx < layouts.length ? idx : 0)
+
+    var popupStates = Object.assign({}, fullscreenPopupStateByHost)
+    for (var i = 0; i < _tutorialReturnPopupStates.length; ++i) {
+        var hostLeaf = _leafAtPosition(_tutorialReturnPopupStates[i].pos)
+        if (hostLeaf !== -1)
+            popupStates[String(hostLeaf)] = _tutorialReturnPopupStates[i].state
+    }
+    fullscreenPopupStateByHost = popupStates
+    sanitizeFullscreenPopupConfig()
+    saveFullscreenPopupState()
+    _tutorialReturnPopupStates = []
+
+    settingsGroupExpandedMap = _tutorialReturnGroups
+    saveSettingsGroupsState()
+
+    var activeLeaf = _leafAtPosition(_tutorialReturnActivePos)
+    if (activeLeaf !== -1)
+        activeLeafId = activeLeaf
+    maximizedLeafId = _leafAtPosition(_tutorialReturnMaximizedPos)
+}
+
+function seedDefaultLayouts() {
+    tutorialLayoutActive = false
+    var l1 = _standardLayoutEntry()
     var l2 = {
         layout: {
             type: "split", orientation: "horizontal", ratio: 0.5,
@@ -4114,7 +4597,7 @@ function seedDefaultLayouts() {
             },
             second: { type: "leaf", mode: "2D", paneId: 3 }
         },
-        popupLinks: [], echogramStates: {}
+        popupLinks: [], echogramStates: {}, videoOptions: {}
     }
     layouts = [l1, l2]
     saveFavoriteLayoutsState()
@@ -4659,6 +5142,21 @@ function toggleLeafMaximize(leafId) {
     maximizedLeafId = maximizedLeafId === leafId ? -1 : leafId
 }
 
+function maximizePaneOfMode(mode) {
+    var wanted = normalizedPaneMode(mode)
+    var leafId = firstLeafIdByMode(layoutTree, wanted)
+    if (leafId === -1) {
+        leafId = firstLeafId()
+        if (leafId === -1)
+            return -1
+        applyPaneModeSelection(leafId, wanted)
+        if (firstLeafIdByMode(layoutTree, wanted) !== leafId)
+            return -1
+    }
+    maximizedLeafId = leafId
+    return leafId
+}
+
 function handleLeafTap(leafId) {
     activeLeafId = leafId
 }
@@ -4740,6 +5238,8 @@ function setVideoOptionForContent(contentId, key, value) {
 
     videoOptionsByContent = next
     videoStore.optionsJson = JSON.stringify(next)
+
+    syncActiveLayout()
 }
 
 function videoFillForContent(contentId) {
@@ -4817,6 +5317,78 @@ function setVideoSourceForContent(contentId, uuid) {
     videoStore.sourcesJson = JSON.stringify(next)
 }
 
+function collectContentIds(node, out) {
+    if (!node)
+        return
+    if (node.type === "leaf") {
+        var id = node.pane ? node.pane.contentId : node.contentId
+        if (id)
+            out[String(id)] = true
+        return
+    }
+    collectContentIds(node.first, out)
+    collectContentIds(node.second, out)
+}
+
+function pruneVideoMaps() {
+    if (!layouts.length)
+        return
+
+    var live = {}
+    live[globalPopupVideoContentId] = true
+    live[secondaryVideoContentId] = true
+    collectContentIds(layoutTree, live)
+    for (var i = 0; i < layouts.length; ++i)
+        collectContentIds(favoriteLayoutSnapshotFromEntry(layouts[i]), live)
+
+    var sources = {}
+    var sourcesDropped = false
+    for (var s in videoSourceByContent) {
+        if (live[s])
+            sources[s] = videoSourceByContent[s]
+        else
+            sourcesDropped = true
+    }
+    if (sourcesDropped) {
+        videoSourceByContent = sources
+        videoStore.sourcesJson = JSON.stringify(sources)
+    }
+
+    var options = {}
+    var optionsDropped = false
+    for (var o in videoOptionsByContent) {
+        if (live[o])
+            options[o] = videoOptionsByContent[o]
+        else
+            optionsDropped = true
+    }
+    if (optionsDropped) {
+        videoOptionsByContent = options
+        videoStore.optionsJson = JSON.stringify(options)
+    }
+}
+
+function forgetVideoSource(uuid) {
+    var target = uuid ? String(uuid) : ""
+    if (!target.length)
+        return
+
+    var next = {}
+    var dropped = false
+    for (var key in videoSourceByContent) {
+        if (String(videoSourceByContent[key]) === target) {
+            dropped = true
+            continue
+        }
+        next[key] = videoSourceByContent[key]
+    }
+    if (!dropped)
+        return
+
+    videoSourceByContent = next
+    videoStore.sourcesJson = JSON.stringify(next)
+}
+
 function autoAssignVideoSources() {
     if (typeof videoStreams === "undefined" || !videoStreams)
         return
@@ -4857,12 +5429,8 @@ function autoAssignVideoSources() {
         if (assigned.length === 0)
             continue
 
-        if (known[assigned]) {
+        if (known[assigned])
             taken[assigned] = true
-            continue
-        }
-
-        delete next[cid]
     }
 
     var reuseIndex = 0
@@ -5253,10 +5821,13 @@ function loadPersistedUiState() {
     loadSettingsProfiles()
     loadRememberedLinks()
     loadProfilesPopupPreferences()
+    loadAutopilotPopupPreferences()
     loadServoPanelPreferences()
     loadUsblPanelPreferences()
     loadStandPanelPreferences()
     profilesPopupOpen = layoutStore.profilesPopupOpenStored
+    nodesConfiguratorOpen = layoutStore.nodesConfiguratorOpenStored
+    autopilotPopupOpen = layoutStore.autopilotPopupOpenStored
     bottomTrackEditorOpen = layoutStore.bottomTrackEditorOpenStored
     loadPopupDocks()
     loadWidgets()
@@ -5274,9 +5845,11 @@ function loadPersistedUiState() {
 }
 
 function reapplyImportedUiState() {
+    tutorialLayoutActive = false
     if (!loadPersistedUiState())
         seedDefaultLayouts()
     sanitizeFullscreenPopupConfig()
+    pruneVideoMaps()
     uiStateReapplied()
 }
 
@@ -5286,6 +5859,7 @@ Component.onCompleted: {
     if (!loadPersistedUiState())
         seedDefaultLayouts()
     sanitizeFullscreenPopupConfig()
+    pruneVideoMaps()
     applyTgcToCore()
     applyConsoleProtoToggles()
     applyLayerThemesToControllers()

@@ -8,8 +8,6 @@
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QSettings>
 #include <QTimer>
 #include <QRandomGenerator>
@@ -18,11 +16,6 @@
 #include "tile_osm_provider.h"
 #include "tile_baidu_provider.h"
 #include "tile_provider_ids.h"
-
-
-namespace {
-const QString kTileManifestUrl = QStringLiteral("https://raw.githubusercontent.com/KoggerTech/koggerapp/master/resources/tile_manifest.json");
-}
 
 
 namespace map {
@@ -40,7 +33,14 @@ TileManager::TileManager(QObject *parent) :
     versionNam_(new QNetworkAccessManager(this)),
     versionFailureStreak_(0),
     versionResolveInFlight_(false),
-    lastVersionResolveMs_(0)
+    versionConfirmed_(false),
+    versionResolveGeneration_(0),
+    versionResolveBase_(-1),
+    versionResolveBest_(-1),
+    versionWindowPending_(0),
+    versionBaseAlive_(false),
+    versionAnyAnswer_(false),
+    versionNextResolveMs_(0)
 {
     auto downloaderConnType = Qt::AutoConnection;
     // tileDownloader_ -> tileSet_
@@ -152,6 +152,8 @@ void TileManager::setProvider(int32_t providerId)
 
     versionFailureStreak_ = 0;
     versionResolveInFlight_ = false;
+    versionConfirmed_ = false;
+    ++versionResolveGeneration_;
     seedProviderVersion();
 
     if (tileDB_) {
@@ -233,20 +235,20 @@ QString TileManager::providerNameForId(int32_t providerId)
     }
 }
 
-QString TileManager::versionSettingsKey(const QString& manifestKey)
+QString TileManager::versionSettingsKey(const QString& versionKey)
 {
-    return QStringLiteral("tiles/version/") + manifestKey;
+    return QStringLiteral("scene3d/map/tileVersion/") + versionKey;
 }
 
 void TileManager::seedProviderVersion()
 {
-    if (!tileProvider_ || tileProvider_->manifestKey().isEmpty()) {
+    if (!tileProvider_ || tileProvider_->versionKey().isEmpty()) {
         return;
     }
 
     const int floor = tileProvider_->imageryVersion();
     QSettings settings(QStringLiteral("KOGGER"), QStringLiteral("KoggerApp"));
-    const int persisted = settings.value(versionSettingsKey(tileProvider_->manifestKey()), floor).toInt();
+    const int persisted = settings.value(versionSettingsKey(tileProvider_->versionKey()), floor).toInt();
     tileProvider_->setImageryVersion(std::max(floor, persisted));
 }
 
@@ -255,6 +257,22 @@ void TileManager::onDownloadedForVersion(const map::TileIndex& tileIndx, const Q
     Q_UNUSED(tileIndx);
     Q_UNUSED(image);
     versionFailureStreak_ = 0;
+
+    if (versionConfirmed_) {
+        return;
+    }
+    versionConfirmed_ = true;
+
+    if (!tileProvider_ || tileProvider_->versionKey().isEmpty()) {
+        return;
+    }
+
+    const int version = tileProvider_->imageryVersion();
+    const QString key = versionSettingsKey(tileProvider_->versionKey());
+    QSettings settings(QStringLiteral("KOGGER"), QStringLiteral("KoggerApp"));
+    if (settings.value(key, -1).toInt() < version) {
+        settings.setValue(key, version);
+    }
 }
 
 void TileManager::onDownloadFailedForVersion(const map::TileIndex& tileIndx, const QString& errorString, int httpStatus)
@@ -262,7 +280,7 @@ void TileManager::onDownloadFailedForVersion(const map::TileIndex& tileIndx, con
     Q_UNUSED(tileIndx);
     Q_UNUSED(errorString);
 
-    if (!tileProvider_ || tileProvider_->manifestKey().isEmpty()) {
+    if (!tileProvider_ || tileProvider_->versionKey().isEmpty()) {
         return;
     }
     if (httpStatus != 403 && httpStatus != 404) {
@@ -281,108 +299,106 @@ void TileManager::maybeTriggerVersionResolve()
     }
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (lastVersionResolveMs_ != 0 && now - lastVersionResolveMs_ < versionResolveCooldownMs_) {
+    if (now < versionNextResolveMs_) {
         return;
     }
 
     versionResolveInFlight_ = true;
-    lastVersionResolveMs_ = now;
+    versionNextResolveMs_ = now + versionResolveCooldownMs_;
     versionFailureStreak_ = 0;
 
-    const int jitter = QRandomGenerator::global()->bounded(versionJitterMaxMs_);
-    QTimer::singleShot(jitter, this, [this] { fetchManifest(); });
+    const quint64 generation = ++versionResolveGeneration_;
+    const int jitter = versionConfirmed_ ? QRandomGenerator::global()->bounded(versionJitterMaxMs_) : 0;
+    QTimer::singleShot(jitter, this, [this, generation] { startVersionResolve(generation); });
 }
 
-void TileManager::fetchManifest()
+void TileManager::startVersionResolve(quint64 generation)
 {
-    if (!tileProvider_ || tileProvider_->manifestKey().isEmpty()) {
+    if (generation != versionResolveGeneration_) {
+        return;
+    }
+    if (!tileProvider_ || tileProvider_->versionKey().isEmpty()) {
         versionResolveInFlight_ = false;
         return;
     }
 
-    const QString key = tileProvider_->manifestKey();
-    const int current = tileProvider_->imageryVersion();
+    versionResolveBase_ = tileProvider_->imageryVersion();
+    versionResolveBest_ = -1;
+    versionWindowPending_ = 0;
+    versionBaseAlive_ = false;
+    versionAnyAnswer_ = false;
 
-    QNetworkRequest req{ QUrl(kTileManifestUrl) };
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setTransferTimeout(versionRequestTimeoutMs_);
-    QNetworkReply* reply = versionNam_->get(req);
+    for (int candidate = versionResolveBase_; candidate <= versionResolveBase_ + versionProbeSpan_; ++candidate) {
+        probeVersion(candidate, generation);
+    }
 
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, key, current] {
-        reply->deleteLater();
-
-        if (reply->error() == QNetworkReply::NoError) {
-            QJsonParseError perr;
-            const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll(), &perr);
-            if (perr.error == QJsonParseError::NoError && doc.isObject()) {
-                const int v = doc.object().value(QStringLiteral("providers")).toObject()
-                                  .value(key).toObject().value(QStringLiteral("version")).toInt(-1);
-                if (v > current) {
-                    probeVersion(v, false);
-                    return;
-                }
-            }
-        }
-
-        probeVersion(current, true);
-    });
+    if (versionWindowPending_ == 0) {
+        versionResolveInFlight_ = false;
+    }
 }
 
-void TileManager::probeVersion(int candidate, bool scanUp)
+void TileManager::probeVersion(int candidate, quint64 generation)
 {
-    if (!tileProvider_ || tileProvider_->manifestKey().isEmpty()) {
-        versionResolveInFlight_ = false;
-        return;
-    }
-
-    const int current = tileProvider_->imageryVersion();
-    if (scanUp && candidate > current + versionProbeSpan_) {
-        versionResolveInFlight_ = false;
-        return;
-    }
-
     const QString urlStr = tileProvider_->versionedCanaryUrl(candidate);
     if (urlStr.isEmpty()) {
-        versionResolveInFlight_ = false;
         return;
     }
 
     QNetworkRequest req{ QUrl(urlStr) };
-    req.setTransferTimeout(versionRequestTimeoutMs_);
+    req.setTransferTimeout(versionProbeTimeoutMs_);
+    ++versionWindowPending_;
     QNetworkReply* reply = versionNam_->get(req);
-    reply->setProperty("candidate", candidate);
-    reply->setProperty("current", current);
-    reply->setProperty("scanUp", scanUp);
 
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, candidate, generation] {
         reply->deleteLater();
 
-        const int candidate = reply->property("candidate").toInt();
-        const int current = reply->property("current").toInt();
-        const bool scanUp = reply->property("scanUp").toBool();
-        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-
-        if (reply->error() == QNetworkReply::NoError && httpStatus == 200) {
-            QImage img;
-            if (img.loadFromData(reply->readAll()) && !img.isNull()) {
-                if (candidate > current) {
-                    applyResolvedVersion(candidate);
-                } else {
-                    versionResolveInFlight_ = false;
-                }
-                return;
-            }
+        if (generation != versionResolveGeneration_) {
+            return;
         }
 
-        probeVersion(scanUp ? candidate + 1 : current, true);
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid()) {
+            versionAnyAnswer_ = true;
+        }
+
+        bool alive = false;
+        if (reply->error() == QNetworkReply::NoError &&
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200) {
+            QImage img;
+            alive = img.loadFromData(reply->readAll()) && !img.isNull();
+        }
+
+        onWindowProbeFinished(candidate, alive);
     });
 }
 
-void TileManager::applyResolvedVersion(int version)
+void TileManager::onWindowProbeFinished(int candidate, bool alive)
 {
+    if (alive) {
+        versionResolveBest_ = std::max(versionResolveBest_, candidate);
+        if (candidate == versionResolveBase_) {
+            versionBaseAlive_ = true;
+        }
+    }
+
+    if (--versionWindowPending_ > 0) {
+        return;
+    }
+
     versionResolveInFlight_ = false;
 
-    if (!tileProvider_ || tileProvider_->manifestKey().isEmpty()) {
+    if (versionResolveBest_ < 0) {
+        if (!versionAnyAnswer_) {
+            versionNextResolveMs_ = QDateTime::currentMSecsSinceEpoch() + versionNoAnswerRetryMs_;
+        }
+        return;
+    }
+
+    applyResolvedVersion(versionResolveBest_, versionBaseAlive_);
+}
+
+void TileManager::applyResolvedVersion(int version, bool baseAlive)
+{
+    if (!tileProvider_ || tileProvider_->versionKey().isEmpty()) {
         return;
     }
     if (version <= tileProvider_->imageryVersion()) {
@@ -392,14 +408,17 @@ void TileManager::applyResolvedVersion(int version)
     tileProvider_->setImageryVersion(version);
 
     QSettings settings(QStringLiteral("KOGGER"), QStringLiteral("KoggerApp"));
-    settings.setValue(versionSettingsKey(tileProvider_->manifestKey()), version);
+    settings.setValue(versionSettingsKey(tileProvider_->versionKey()), version);
+
+    if (baseAlive) {
+        return;
+    }
 
     if (tileDownloader_) {
         tileDownloader_->stopAndClearRequests();
     }
-    if (tileSet_) {
-        tileSet_->resetForProviderSwitch();
-    }
+
+    emit imageryVersionChanged();
 }
 
 void TileManager::getRectRequest(QVector<LLA> request, bool isPerspective, LLARef viewLlaRef, bool moveUp, map::CameraTilt tiltCam)

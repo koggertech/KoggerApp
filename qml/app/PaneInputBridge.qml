@@ -9,12 +9,15 @@ Item {
     property int leafId: -1
     property string paneKind: "2D"
     property bool active: true
+    property bool doubleTapEnabled: true
 
     signal scene3dRightReleased(real x, real y, bool wasDrag)
     property bool focusOnPointer: true
+    property bool focusOnPress: focusOnPointer
     property int lastKeyPressed: Qt.Key_unknown
     property int lastMouseButtons: Qt.NoButton
     property bool suppressNextClickAfterDoubleClick: false
+    property var pressedPlot: null
 
     readonly property var plotTarget: (root.workspaceRoot
                                        && root.leafId >= 0
@@ -22,6 +25,11 @@ Item {
                                        && typeof root.workspaceRoot.plotItemForLeaf === "function")
                                       ? root.workspaceRoot.plotItemForLeaf(root.leafId)
                                       : null
+
+    function textEditorHasFocus() {
+        const item = root.Window.activeFocusItem
+        return !!item && item.readOnly === false && typeof item.cursorPosition === "number"
+    }
 
     function markMouseKeyboardInput() {
         if (root.workspaceRoot
@@ -98,6 +106,7 @@ Item {
     function routePlotPress(mouseButton, buttons, x, y) {
         if (!root.plotTarget || typeof root.plotTarget.handlePointerPress !== "function")
             return
+        root.pressedPlot = root.plotTarget
         root.plotTarget.handlePointerPress(mouseButton, buttons, x, y, lastKeyPressed)
     }
 
@@ -114,10 +123,26 @@ Item {
     }
 
     function routePlotRelease(mouseButton, buttons, x, y) {
-        if (!root.plotTarget || typeof root.plotTarget.handlePointerRelease !== "function")
+        const target = root.pressedPlot ? root.pressedPlot : root.plotTarget
+        root.pressedPlot = null
+        if (!target || typeof target.handlePointerRelease !== "function")
             return
-        root.plotTarget.handlePointerRelease(mouseButton, buttons, x, y, lastKeyPressed)
+        target.handlePointerRelease(mouseButton, buttons, x, y, lastKeyPressed)
     }
+
+    function cancelPlotPointer() {
+        const target = root.pressedPlot ? root.pressedPlot : root.plotTarget
+        root.pressedPlot = null
+        if (target && typeof target.handlePointerCancel === "function")
+            target.handlePointerCancel()
+    }
+
+    function dropPressedPlot() {
+        if (root.pressedPlot)
+            root.cancelPlotPointer()
+    }
+
+    Component.onDestruction: dropPressedPlot()
 
     function routePlotWheel(buttons, x, y, angleDelta, modifiers) {
         if (!root.plotTarget || typeof root.plotTarget.handlePointerWheel !== "function")
@@ -125,10 +150,10 @@ Item {
         root.plotTarget.handlePointerWheel(buttons, x, y, angleDelta, modifiers, lastKeyPressed)
     }
 
-    function routePlotPinchStarted(centerX, centerY) {
+    function routePlotPinchStarted(centerX, centerY, fingersHorizontal) {
         if (!root.plotTarget || typeof root.plotTarget.handlePinchStarted !== "function")
             return
-        root.plotTarget.handlePinchStarted(centerX, centerY)
+        root.plotTarget.handlePinchStarted(centerX, centerY, fingersHorizontal)
     }
 
     function routePlotPinchUpdated(prevCenterX, prevCenterY, currCenterX, currCenterY, prevScale, scale, prevAngle, angle) {
@@ -146,6 +171,9 @@ Item {
     function toggleLeafFullscreen() {
         if (!root.workspaceRoot || !root.workspaceRoot.store || root.leafId < 0)
             return
+
+        if (root.paneKind === "2D" && root.plotTarget && typeof root.plotTarget.releaseTapHold === "function")
+            root.plotTarget.releaseTapHold()
 
         if (root.leafId === root.workspaceRoot.store.globalPopupLeafId) {
             if (typeof root.workspaceRoot.toggleGlobalPopupFullscreen === "function")
@@ -178,9 +206,11 @@ Item {
             hoverEnabled: true
             preventStealing: false
             enabled: root.active && !overlay.pinchActive
-            cursorShape: Qt.ArrowCursor
+            cursorShape: (typeof core !== "undefined" && core
+                          && (((root.paneKind === "2D" || root.paneKind === "3D") && core.contactPlacementArmed)
+                              || (root.paneKind === "3D" && core.goToPlacementArmed))) ? Qt.CrossCursor : Qt.ArrowCursor
 
-            onEntered: if (root.focusOnPointer) overlay.forceActiveFocus()
+            onEntered: if (root.focusOnPointer && !root.textEditorHasFocus()) overlay.forceActiveFocus()
 
             // Manual double-tap detection — Qt's MouseArea.onDoubleClicked
             // uses tight thresholds (~5 px, ~400ms) that synthesised touch on
@@ -199,7 +229,7 @@ Item {
             property point _rmbPressPos: Qt.point(-10000, -10000)
 
             onPressed: function(mouse) {
-                if (root.focusOnPointer)
+                if (root.focusOnPress)
                     overlay.forceActiveFocus()
                 root.markMouseKeyboardInput()
                 root.markActiveLeaf()
@@ -212,7 +242,7 @@ Item {
 
                 // Manual double-tap recognizer (touch-friendly distance via
                 // AppPalette.doubleTapDistancePx; interval = canonical 320ms).
-                if (mouse.button === Qt.LeftButton) {
+                if (mouse.button === Qt.LeftButton && root.doubleTapEnabled) {
                     var now = Date.now()
                     var dx = mouse.x - pointerArea._lastPressPos.x
                     var dy = mouse.y - pointerArea._lastPressPos.y
@@ -261,6 +291,7 @@ Item {
                 // give the plot/3D scene an unbalanced Release.
                 if (pointerArea._skipNextRelease) {
                     pointerArea._skipNextRelease = false
+                    root.dropPressedPlot()
                     root.lastMouseButtons = Qt.NoButton
                     overlay.pointerStarted = false
                     mouse.accepted = true
@@ -273,6 +304,7 @@ Item {
                         var rdy = mouse.y - pointerArea._rmbPressPos.y
                         root.scene3dRightReleased(mouse.x, mouse.y, (rdx * rdx + rdy * rdy) > 36)
                     }
+                    root.dropPressedPlot()
                 } else {
                     root.routePlotRelease(mouse.button, root.lastMouseButtons, mouse.x, mouse.y)
                 }
@@ -284,8 +316,9 @@ Item {
                 root.markMouseKeyboardInput()
                 if (root.paneKind === "3D" && root.workspaceRoot && typeof root.workspaceRoot.cancelScene3DPointerInteraction === "function")
                     root.workspaceRoot.cancelScene3DPointerInteraction()
-                else if (root.paneKind === "2D" && root.plotTarget && typeof root.plotTarget.handlePointerCancel === "function")
-                    root.plotTarget.handlePointerCancel()
+                else if (root.paneKind === "2D")
+                    root.cancelPlotPointer()
+                root.dropPressedPlot()
                 root.lastMouseButtons = Qt.NoButton
                 overlay.pointerStarted = false
             }
@@ -305,7 +338,7 @@ Item {
                 // both paths toggle and cancel each other (stationary cursor
                 // hits both Qt's tight 5 px / 400 ms threshold AND our wider
                 // doubleTapDistancePx / 500 ms threshold).
-                if (root.suppressNextClickAfterDoubleClick) {
+                if (root.suppressNextClickAfterDoubleClick || !root.doubleTapEnabled) {
                     mouse.accepted = true
                     return
                 }
@@ -339,6 +372,22 @@ Item {
             property real _prevScale: 1.0
             property real _prevRotation: 0
             property point _prevCenter: Qt.point(0, 0)
+            property var _grabbedPoints: []
+
+            onGrabChanged: function(transition, point) {
+                if (transition !== PointerDevice.GrabPassive && transition !== PointerDevice.GrabExclusive)
+                    return
+                const kept = pinchHandler._grabbedPoints.filter(function(p) { return p.id !== point.id })
+                kept.push({ id: point.id, x: point.scenePosition.x, y: point.scenePosition.y })
+                pinchHandler._grabbedPoints = kept.slice(-2)
+            }
+
+            function _fingersHorizontal() {
+                const pts = pinchHandler._grabbedPoints
+                if (pts.length < 2)
+                    return undefined
+                return Math.abs(pts[0].x - pts[1].x) >= Math.abs(pts[0].y - pts[1].y)
+            }
 
             onActiveChanged: {
                 if (active) {
@@ -350,8 +399,9 @@ Item {
                     pinchHandler._prevRotation = activeRotation
                     pinchHandler._prevCenter = centroid.position
                     if (root.paneKind === "2D")
-                        root.routePlotPinchStarted(centroid.position.x, centroid.position.y)
+                        root.routePlotPinchStarted(centroid.position.x, centroid.position.y, pinchHandler._fingersHorizontal())
                 } else {
+                    pinchHandler._grabbedPoints = []
                     root.markTouchInput()
                     if (root.paneKind === "2D")
                         root.routePlotPinchFinished()

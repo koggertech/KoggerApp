@@ -83,6 +83,12 @@ QtObject {
 
     readonly property color chipRaised:      isDark ? controlRaised : Qt.darker(card, 1.12)
     readonly property color chipRaisedHover: isDark ? Qt.lighter(controlRaised, 1.2) : Qt.darker(card, 1.20)
+    readonly property real glassAlpha: 0.72
+    readonly property real glassControlAlpha: 0.55
+    readonly property color glassSurface: Qt.rgba(bg.r, bg.g, bg.b, glassAlpha)
+    readonly property color glassControl: Qt.rgba(card.r, card.g, card.b, glassControlAlpha)
+    readonly property color glassControlHover: Qt.rgba(cardHover.r, cardHover.g, cardHover.b, glassAlpha)
+    readonly property color glassControlPressed: Qt.rgba(bgDeep.r, bgDeep.g, bgDeep.b, glassAlpha)
 
     // ── Borders ───────────────────────────────────────────────────────────────
     readonly property color border:      theme ? theme.controlBorderColor       : (isDark ? "#334155" : "#E2E8F0")
@@ -141,6 +147,15 @@ QtObject {
     readonly property color accentBar:      accent
 
     readonly property bool _desert: !!theme && theme.themeID === 8
+
+    // ── Mission planner item colours ──────────────────────────────────────────
+    readonly property color missionWaypoint: isDark ? "#94A3B8" : "#64748B"
+    readonly property color missionSurvey:   isDark ? "#3B82F6" : "#2563EB"
+    readonly property color missionCorridor: isDark ? "#A855F7" : "#9333EA"
+    readonly property color missionRally:    isDark ? "#14B8A6" : "#0D9488"
+    readonly property color missionFenceInclusion: isDark ? "#22C55E" : "#16A34A"
+    readonly property color missionFenceExclusion: isDark ? "#EF4444" : "#DC2626"
+    function textOn(c) { return luminance(c) < 0.55 ? "#FFFFFF" : "#15202B" }
 
     // ── Danger ────────────────────────────────────────────────────────────────
     readonly property color dangerBg:     _desert ? Qt.tint(card, Qt.rgba(0.71, 0.26, 0.18, 0.18))

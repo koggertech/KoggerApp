@@ -62,6 +62,7 @@ public slots:
     void setUpdateSurface(bool state);
     void setUpdateIsobaths (bool state);
     void setUpdateMosaic (bool state);
+    void setRealtimePaused(bool paused);
 
     void setIsOpeningFile (bool state);
     //
@@ -128,6 +129,8 @@ public slots:
     void requestPipelineStats();
     void requestMosaicStats(int probeWindow);
 
+    void requestSurfaceExportSnapshot(int requestId, quint64 knownRevision);
+
 private slots:
     //db
     void onDbTilesLoadedForZoom(int zoom, const QList<DbTile>& dbTiles);
@@ -143,6 +146,8 @@ signals:
 
     // this
     void sendState(DataProcessorType state);
+    void idleChanged(bool idle);
+    void activityChanged(const QVariantMap& activity);
     void bottomTrackProcessingCleared();
     void isobathsProcessingCleared();
     void mosaicProcessingCleared();
@@ -173,6 +178,7 @@ signals:
     // diagnostics
     void pipelineStats(const QVariantMap& stats);
     void mosaicStats(const QVariantMap& stats);
+    void surfaceExportSnapshotReady(int requestId, SurfaceExportSnapshotPtr snapshot);
 
 private slots:
     void postTraceLines(const QVector3D& leftBeg, const QVector3D& leftEnd, const QVector3D& rightBeg, const QVector3D& rightEnd, int epochIndex);
@@ -195,6 +201,7 @@ private slots:
     void postSurfaceColorTable(const std::vector<uint8_t>& t);
     void postSurfaceColorIntervalsSize(int size);
     void postSurfaceStepSize(float lineStepSize);
+    void resendSurfaceColorTable();
     // Mosaic
     void postMosaicColorTable(const std::vector<uint8_t>& t);
     // Isobaths
@@ -203,6 +210,7 @@ private slots:
     // diagnostics
     void postPipelineStats(const QVariantMap& stats);
     void postMosaicStats(const QVariantMap& stats);
+    void postSurfaceExportSnapshot(int requestId, SurfaceExportSnapshotPtr snapshot);
 
     void onBottomTrackStarted();
     void onBottomTrackFinished();
@@ -246,9 +254,14 @@ private:
     QSet<int> collectSurfaceEpochsForTilesSet(int zoom, const QSet<TileKey>& tiles) const;
     QSet<int> collectVisibleSurfaceEpochsSet(int zoom) const;
     void updateDataProcType();
+    void updateIdle();
     void emitMosaicColorTable();
     void updateDatasetSpatialIndexingState();
     void setUpdateBottomTrackSourceState(bool state, bool fromSettings);
+    void applyUpdateBottomTrackSourceState(bool state, bool fromSettings);
+    void applyUpdateSurface(bool state);
+    void applyUpdateIsobaths(bool state);
+    void applyUpdateMosaic(bool state);
 
 private:
     friend class SurfaceProcessor;
@@ -282,6 +295,12 @@ private:
     bool updateSurface_;
     bool updateIsobaths_;
     bool updateMosaic_;
+    bool realtimePaused_ = false;
+    bool wantedBottomTrackScene3d_ = false;
+    bool wantedBottomTrackSettings_ = false;
+    bool wantedSurface_ = false;
+    bool wantedIsobaths_ = false;
+    bool wantedMosaic_ = false;
     bool isOpeningFile_;
     // BottomTrackProcessor
     int bottomTrackWindowCounter_;
@@ -297,6 +316,9 @@ private:
     mosaic::PlotColorTable mosaicColorTable_;
     // Surface
     float tileResolution_;
+    std::vector<uint8_t> lastSurfaceColorTable_;
+    int lastSurfaceColorIntervalsSize_ = -1;
+    float lastSurfaceStepSize_ = -1.0f;
 
     // processing (scheduling/interrupt)
     QSet<int>              epIndxsFromBottomTrack_;
@@ -323,6 +345,8 @@ private:
     std::atomic_bool       nextRunPending_;
     std::atomic<uint32_t>  requestedMask_;
     bool                   btBusy_;
+    bool                   lastIdle_ = true;
+    QVariantMap            lastActivity_;
     bool                   forceVisibleRefreshAfterBottomTrack_ = false;
     // hot cache/db
     HotTileCache           hotCache_; // LRU

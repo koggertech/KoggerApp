@@ -1,0 +1,140 @@
+{
+  "id": "overview",
+  "title": "Getting started",
+  "defaults": {
+    "enter": [
+      { "set": "settingsPanelOpen", "value": false },
+      { "call": "enterTutorialLayout" }
+    ],
+    "advance": "anywhere",
+    "onMissing": "skip",
+    "timeoutMs": 1500,
+    "spotlight": { "padding": 6, "radius": 10 },
+    "buttons": { "back": true }
+  },
+  "steps": [
+    {
+      "id": "intro",
+      "spotlight": { "enabled": false },
+      "arrow": { "enabled": false },
+      "title": "Getting started",
+      "text": "KoggerApp visualizes sonar data: in 2D as an echogram, and in 3D it builds bathymetry with a mosaic on the map. Let's walk through the screen, it takes a couple of minutes."
+    },
+    {
+      "id": "echogram",
+      "anchor": "workspace.pane.2D",
+      "spotlight": { "padding": 0 },
+      "arrow": { "enabled": false },
+      "title": "Echogram",
+      "text": "Each column is one ping: depth goes down, colour shows how strong the echo is. The bottom, fish and vegetation show up here."
+    },
+    {
+      "id": "echogramControls",
+      "anchor": "scene2d.controls",
+      "title": "Palette and levels",
+      "text": "The palette changes the colours, the level slider sets how weak echoes show, and the gear opens the echogram settings."
+    },
+    {
+      "id": "scene3d",
+      "anchor": "workspace.pane.3D",
+      "spotlight": { "padding": 0 },
+      "arrow": { "enabled": false },
+      "title": "3D map",
+      "text": "The track and the bottom built from the soundings. Drag to move the camera, use the wheel or a pinch to zoom."
+    },
+    {
+      "id": "scene3dTools",
+      "anchor": "scene3d.toolbar",
+      "title": "3D tools",
+      "text": "Vertical scale, zoom, following the boat, the ruler and the 3D settings."
+    },
+    {
+      "id": "scene3dLayers",
+      "anchor": "scene3d.layers",
+      "title": "Layers",
+      "text": "The first button brings the camera back. The others show and hide layers: the boat track, the bottom and more."
+    },
+    {
+      "id": "quickActions",
+      "enter": [
+        { "set": "settingsPanelOpen", "value": false },
+        { "call": "enterTutorialLayout" },
+        { "call": "setHotActionsExpanded", "args": [true] }
+      ],
+      "exit": [ { "call": "setHotActionsExpanded", "args": [false] } ],
+      "delayMs": 300,
+      "anchor": "hotActions.strip",
+      "spotlight": { "anchors": ["hotActions.expand"], "merge": "all" },
+      "title": "Quick actions",
+      "text": "Frequent actions in one row: recording, layouts, console, contacts and more. The arrow folds the row; choose its buttons in the settings."
+    },
+    {
+      "id": "openSettings",
+      "anchor": "hotActions.settings",
+      "spotlight": { "shape": "circle" },
+      "advance": "condition",
+      "until": { "property": "settingsPanelOpen", "equals": true },
+      "title": "Settings",
+      "text": "The logo opens the settings. Tap it."
+    },
+    {
+      "id": "connections",
+      "enter": [ { "call": "openAppSettingsAtGroup", "args": ["app.connections"] } ],
+      "delayMs": 400,
+      "anchor": "settings.group.app.connections",
+      "spotlight": { "padding": 0 },
+      "title": "Connect a device",
+      "text": "A device on a USB cable appears in this list by itself: tap Open. A network device can also be added by hand with UDP or TCP."
+    },
+    {
+      "id": "discover",
+      "enter": [ { "call": "openAppSettingsAtGroup", "args": ["app.connections"] } ],
+      "anchor": "settings.discover",
+      "title": "Find devices",
+      "text": "The radar searches the local network for KOGGER devices and adds the ones it finds to the list. Then tap Open next to the device."
+    },
+    {
+      "id": "recording",
+      "enter": [ { "call": "openAppSettingsAtGroup", "args": ["app.connections"] } ],
+      "anchor": "settings.record",
+      "title": "Recording",
+      "text": "REC writes everything the device sends to a file that you can open later."
+    },
+    {
+      "id": "files",
+      "enter": [ { "call": "openAppSettingsAtGroup", "args": ["app.files"] } ],
+      "delayMs": 400,
+      "anchor": "settings.group.app.files",
+      "spotlight": { "padding": 0 },
+      "title": "Open a file",
+      "text": "Open a recorded .klf, .xtf or .ubx file here, or just drag it onto the window. Recent files are listed below."
+    },
+    {
+      "id": "workspace",
+      "enter": [ { "call": "openAppSettingsAtGroup", "args": ["app.layoutPlacement"] } ],
+      "delayMs": 400,
+      "anchor": "settings.group.app.layoutPlacement",
+      "spotlight": { "padding": 0 },
+      "title": "Workspace",
+      "text": "Pane layouts: pick a saved one or create your own from 2D, 3D and video panes. Turn on Edit to add, move or switch panes."
+    },
+    {
+      "id": "interface",
+      "enter": [ { "call": "openAppSettingsAtGroup", "args": ["app.preference"] } ],
+      "delayMs": 400,
+      "anchor": "settings.group.app.preference",
+      "spotlight": { "padding": 0 },
+      "title": "Interface",
+      "text": "Language, theme, toolset and interface scale. Further down, Controls lists every mouse and touch gesture for the echogram and the 3D map."
+    },
+    {
+      "id": "done",
+      "enter": [ { "set": "settingsPanelOpen", "value": true } ],
+      "anchor": "settings.help",
+      "title": "That's all",
+      "text": "Start this tour again with this button or from the quick actions. More tours are in Interface → Tutorials.",
+      "advance": "button",
+      "buttons": { "next": true, "nextLabel": "Finish" }
+    }
+  ]
+}

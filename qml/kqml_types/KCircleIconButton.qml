@@ -31,12 +31,18 @@ Item {
     property real topRightRadius: -1
     property real bottomLeftRadius: -1
     property real bottomRightRadius: -1
+    readonly property real _tlRadius: topLeftRadius >= 0 ? topLeftRadius : cornerRadius
+    readonly property real _trRadius: topRightRadius >= 0 ? topRightRadius : cornerRadius
+    readonly property real _blRadius: bottomLeftRadius >= 0 ? bottomLeftRadius : cornerRadius
+    readonly property real _brRadius: bottomRightRadius >= 0 ? bottomRightRadius : cornerRadius
     property int cursorShape: Qt.PointingHandCursor
     property int focusPolicy: Qt.NoFocus
     property real padding: 0
+    property real hitPadding: 0
     property string toolTipText: ""
     property bool autoToolTip: true
     property bool toolTipSuppressed: false   // external gate (e.g. hide while a pill/popup is open)
+    property bool toolTipOnHold: false
     property real hoverWhiteness: 0.12
     // External "look here" pulse — bumped via flashToken when highlighted.
     property bool highlighted: false
@@ -47,6 +53,8 @@ Item {
     readonly property bool pressed: hitArea.pressed
 
     property bool _tipSuppressed: false
+    property bool _holdTip: false
+    property bool _holdSwallowsClick: false
     onPressedChanged: if (pressed) { _tipSuppressed = true; focusRing.suppress() }
     onHoveredChanged: if (!hovered) _tipSuppressed = false
     property bool scaleOnHover: true
@@ -91,10 +99,10 @@ Item {
         id: backgroundRect
         anchors.fill: parent
         radius: root.cornerRadius
-        topLeftRadius: root.topLeftRadius
-        topRightRadius: root.topRightRadius
-        bottomLeftRadius: root.bottomLeftRadius
-        bottomRightRadius: root.bottomRightRadius
+        topLeftRadius: root._tlRadius
+        topRightRadius: root._trRadius
+        bottomLeftRadius: root._blRadius
+        bottomRightRadius: root._brRadius
         scale: root.backgroundScale
         color: !root.enabled
                ? "#0F172A55"
@@ -135,10 +143,10 @@ Item {
     Rectangle {
         anchors.fill: backgroundRect
         radius: root.cornerRadius
-        topLeftRadius: root.topLeftRadius
-        topRightRadius: root.topRightRadius
-        bottomLeftRadius: root.bottomLeftRadius
-        bottomRightRadius: root.bottomRightRadius
+        topLeftRadius: root._tlRadius
+        topRightRadius: root._trRadius
+        bottomLeftRadius: root._blRadius
+        bottomRightRadius: root._brRadius
         scale: root.backgroundScale
         color: "#FFFFFF"
         opacity: !root.enabled ? 0.0 : (root.pressed ? 0.02 : (root.hovered ? root.hoverWhiteness : 0.0))
@@ -161,10 +169,10 @@ Item {
     Rectangle {
         anchors.fill: backgroundRect
         radius: root.cornerRadius
-        topLeftRadius: root.topLeftRadius
-        topRightRadius: root.topRightRadius
-        bottomLeftRadius: root.bottomLeftRadius
-        bottomRightRadius: root.bottomRightRadius
+        topLeftRadius: root._tlRadius
+        topRightRadius: root._trRadius
+        bottomLeftRadius: root._blRadius
+        bottomRightRadius: root._brRadius
         color: AppPalette.accentBgStrong
         opacity: highlightOverlay.opacity
         visible: root.highlighted
@@ -179,7 +187,8 @@ Item {
 
     Item {
         id: iconWrap
-        anchors.centerIn: parent
+        x: Math.round((root.width - width) / 2)
+        y: Math.round((root.height - height) / 2)
         visible: root.hasIcon
         width: root.iconPixelSize
         height: root.iconPixelSize
@@ -319,19 +328,45 @@ Item {
     MouseArea {
         id: hitArea
         anchors.fill: parent
+        anchors.margins: -root.hitPadding
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: root.enabled ? root.cursorShape : Qt.ArrowCursor
-        onPressed: function(mouse) { root.pressStarted(mouse.x, mouse.y) }
+        onPressed: function(mouse) {
+            holdTipTimer.stop()
+            root._holdTip = false
+            root._holdSwallowsClick = false
+            root.pressStarted(mouse.x, mouse.y)
+        }
         onPositionChanged: function(mouse) { root.pointerMoved(mouse.x, mouse.y) }
-        onReleased: root.pressEnded()
-        onCanceled: root.pressCanceled()
-        onClicked: { root.forceActiveFocus(); root.clicked() }
+        onPressAndHold: {
+            if (!root.toolTipOnHold || root.resolvedToolTipText === "")
+                return
+            root._holdTip = true
+            root._holdSwallowsClick = true
+        }
+        onReleased: { if (root._holdTip) holdTipTimer.restart(); root.pressEnded() }
+        onCanceled: { root._holdTip = false; root.pressCanceled() }
+        onClicked: {
+            if (root._holdSwallowsClick)
+                return
+            root.forceActiveFocus()
+            root.clicked()
+        }
     }
 
-    KToolTip {
+    Timer {
+        id: holdTipTimer
+        interval: 1500
+        onTriggered: root._holdTip = false
+    }
+
+    KLazyToolTip {
+        objectName: "toolTip"
         text: root.resolvedToolTipText
         targetItem: root
-        shown: root.hovered && root.enabled && !root._tipSuppressed && !root.toolTipSuppressed
+        delay: root._holdTip ? 0 : Anim.tooltipDelayMs
+        shown: root._holdTip
+               || (root.hovered && root.enabled && !root._tipSuppressed && !root.toolTipSuppressed)
     }
 }

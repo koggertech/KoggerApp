@@ -12,7 +12,9 @@ Column {
     readonly property var components: [
         { name: "Qt",       version: "6.8.3",  license: "GNU LGPL v3",            file: "COPYING.LGPLv3" },
         { name: "FFmpeg",   version: "7.1",    license: "GNU LGPL v2.1 or later", file: "COPYING.LGPLv2.1" },
-        { name: "FreeType", version: "2.13.2", license: qsTr("The FreeType License (FTL)"), file: "FTL.TXT" }
+        { name: "FreeType", version: "2.13.2", license: qsTr("The FreeType License (FTL)"), file: "FTL.TXT" },
+        { name: "SDL",      version: "3.4.2",  license: "zlib",                   file: "SDL3-LICENSE.txt" },
+        { name: "ArduPilot ParameterRepository", version: "Rover 4.0–4.8", license: "GNU GPL v3", file: "COPYING.GPLv3" }
     ]
 
     AppIdentityCard {
@@ -26,6 +28,14 @@ Column {
         text: qsTr("Revision %1").arg(appUtils.gitRevision)
         color: AppPalette.textSecond
         font.pixelSize: Tokens.fontXs
+
+        KTapArea {
+            anchors.margins: -Tokens.spaceSm
+            onTapped: {
+                core.copyToClipboard(appUtils.gitRevision)
+                notifications.info(qsTr("Revision copied to clipboard"))
+            }
+        }
     }
 
     KIsland {

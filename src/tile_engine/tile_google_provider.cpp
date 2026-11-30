@@ -140,7 +140,7 @@ QString TileGoogleProvider::buildUrl(const map::TileIndex& tileIndx, int version
         .arg(request).arg(version).arg(language).arg(tileIndx.x_).arg(str1).arg(tileIndx.y_).arg(tileIndx.z_).arg(str2);
 }
 
-QString TileGoogleProvider::manifestKey() const
+QString TileGoogleProvider::versionKey() const
 {
     return QStringLiteral("google");
 }
@@ -157,7 +157,8 @@ void TileGoogleProvider::setImageryVersion(int version)
 
 QString TileGoogleProvider::versionedCanaryUrl(int version) const
 {
-    return buildUrl(map::TileIndex(1, 1, 1, providerId_), version);
+    const int host = version % 4;
+    return buildUrl(map::TileIndex(host % 2, host / 2, 1, providerId_), version);
 }
 
 

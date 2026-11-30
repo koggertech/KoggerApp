@@ -10,7 +10,7 @@ namespace map {
 
 constexpr double GOOGLE_TILE_CONSTANT = 126543000.03392;
 const int GOOGLE_PROVIDER_ID = kGoogleProviderId;
-inline constexpr int kGoogleSatFallback = 1012;
+inline constexpr int kGoogleSatFallback = 1017;
 inline constexpr QLatin1StringView secGoogleWord("Galileo");
 inline constexpr QLatin1StringView language("en-US");
 inline constexpr QLatin1StringView server("khm");
@@ -29,7 +29,7 @@ public:
     map::TileInfo indexToTileInfo(map::TileIndex tileIndx, map::TilePosition pos = map::TilePosition::kFits) const final;
     QString createURL(const map::TileIndex& tileIndx) const final;
 
-    QString manifestKey() const final;
+    QString versionKey() const final;
     int imageryVersion() const final;
     void setImageryVersion(int version) final;
     QString versionedCanaryUrl(int version) const final;

@@ -14,13 +14,16 @@ Scene3dToolBarController::Scene3dToolBarController(QObject *parent)
       gridVisibility_(true),
       useAngleLocation_(false),
       navigatorViewLocation_(false),
+      smoothFollow_(true),
       isNorth_(false),
       compass_(true),
       compassPos_(1),
       compassSize_(1),
       scaleBar_(true),
       shadowsEnabled_(true),
-      usblLayerVisible_(true),
+      usblLayerVisible_(false),
+      usblBeaconTrackDots_(false),
+      usblHeadTrackDots_(false),
       shadowVectorX_(0.40f),
       shadowVectorY_(0.40f),
       shadowVectorZ_(0.40f),
@@ -68,6 +71,13 @@ void Scene3dToolBarController::onSetCameraMapViewButtonClicked()
 {
     if (graphicsScene3dViewPtr_) {
         graphicsScene3dViewPtr_->setMapViewAnimated();
+    }
+}
+
+void Scene3dToolBarController::onSetCameraAngles(qreal yawDeg, qreal pitchDeg)
+{
+    if (graphicsScene3dViewPtr_) {
+        graphicsScene3dViewPtr_->setCameraAngles(yawDeg, pitchDeg);
     }
 }
 
@@ -169,6 +179,18 @@ void Scene3dToolBarController::onNavigatorLocationButtonChanged(bool state)
     }
 }
 
+void Scene3dToolBarController::onSmoothFollowChanged(bool state)
+{
+    smoothFollow_ = state;
+
+    if (graphicsScene3dViewPtr_) {
+        graphicsScene3dViewPtr_->setSmoothFollow(smoothFollow_);
+    }
+    else {
+        tryInitPendingLambda();
+    }
+}
+
 void Scene3dToolBarController::onIsNorthLocationButtonChanged(bool state)
 {
     isNorth_ = state;
@@ -223,6 +245,30 @@ void Scene3dToolBarController::onScaleBarButtonChanged(bool state)
 
     if (graphicsScene3dViewPtr_) {
         graphicsScene3dViewPtr_->setScaleBarState(scaleBar_);
+    }
+    else {
+        tryInitPendingLambda();
+    }
+}
+
+void Scene3dToolBarController::onUsblBeaconTrackDotsChanged(bool state)
+{
+    usblBeaconTrackDots_ = state;
+
+    if (graphicsScene3dViewPtr_) {
+        graphicsScene3dViewPtr_->setUsblBeaconTrackDots(usblBeaconTrackDots_);
+    }
+    else {
+        tryInitPendingLambda();
+    }
+}
+
+void Scene3dToolBarController::onUsblHeadTrackDotsChanged(bool state)
+{
+    usblHeadTrackDots_ = state;
+
+    if (graphicsScene3dViewPtr_) {
+        graphicsScene3dViewPtr_->setUsblHeadTrackDots(usblHeadTrackDots_);
     }
     else {
         tryInitPendingLambda();
@@ -543,6 +589,7 @@ void Scene3dToolBarController::tryInitPendingLambda()
                 graphicsScene3dViewPtr_->setGridVisibility(gridVisibility_);
                 graphicsScene3dViewPtr_->setNavigatorViewLocation(navigatorViewLocation_);
                 graphicsScene3dViewPtr_->setUseAngleLocation(useAngleLocation_);
+                graphicsScene3dViewPtr_->setSmoothFollow(smoothFollow_);
                 graphicsScene3dViewPtr_->setIsNorth(isNorth_);
                 graphicsScene3dViewPtr_->setCompassState(compass_);
                 graphicsScene3dViewPtr_->setCompassPos(compassPos_);
@@ -550,6 +597,8 @@ void Scene3dToolBarController::tryInitPendingLambda()
                 graphicsScene3dViewPtr_->setScaleBarState(scaleBar_);
                 graphicsScene3dViewPtr_->setShadowsEnabled(shadowsEnabled_);
                 graphicsScene3dViewPtr_->setUsblLayerVisible(usblLayerVisible_);
+                graphicsScene3dViewPtr_->setUsblBeaconTrackDots(usblBeaconTrackDots_);
+                graphicsScene3dViewPtr_->setUsblHeadTrackDots(usblHeadTrackDots_);
                 graphicsScene3dViewPtr_->setShadowVectorX(shadowVectorX_);
                 graphicsScene3dViewPtr_->setShadowVectorY(shadowVectorY_);
                 graphicsScene3dViewPtr_->setShadowVectorZ(shadowVectorZ_);

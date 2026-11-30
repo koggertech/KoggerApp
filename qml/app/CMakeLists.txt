@@ -7,11 +7,17 @@ qt_add_qml_module(kogger_app
         AppIdentityCard.qml
         AppSettingsPage.qml
         BasePanePopup.qml
+        AutopilotPopup.qml
+        AutopilotSettingsTab.qml
+        AutopilotParamsDialog.qml
+        HelmIndicator.qml
+        HelmBar.qml
         BottomTrackEditPopup.qml
         AimPanelSettingsTab.qml
         ConnectionsSettingsPage.qml
         ConsolePanelDrawer.qml
         ConsoleSettingsTab.qml
+        ControlsHelpPage.qml
         CsvExportSettingsTab.qml
         DataWidgetPopup.qml
         DeviceParamRow.qml
@@ -29,14 +35,23 @@ qt_add_qml_module(kogger_app
         FilesSettingsPage.qml
         FullscreenPanePopup.qml
         GlobalPanePopup.qml
+        GoToPointCard.qml
         HeaderActionChip.qml
         HotActionsPanel.qml
+        ImuStatusGroup.qml
         InputDeviceState.qml
         IsobathsPipelineStatus.qml
+        KlfExportSettingsTab.qml
         LayoutCreatePage.qml
         LayoutSnapshotPreview.qml
         LicensePage.qml
         MainWindow.qml
+        MissionAngleDial.qml
+        MissionCoordFields.qml
+        MissionEditorOverlay.qml
+        MissionItemCard.qml
+        MissionRunPointCard.qml
+        MissionSliderRow.qml
         ModeSettingsPanel.qml
         MosaicPipelineStatus.qml
         NavButton.qml
@@ -50,7 +65,10 @@ qt_add_qml_module(kogger_app
         PaneFrame.qml
         PaneInputBridge.qml
         PaneVideoWindow.qml
+        PanelEmptyNote.qml
+        PanelTitleBar.qml
         PipelineStatusGroup.qml
+        PlacementHint.qml
         PowerOffConfirmOverlay.qml
         ParamCard.qml
         ParamCardGroup.qml
@@ -65,18 +83,39 @@ qt_add_qml_module(kogger_app
         SettingsGearButton.qml
         SettingsGroupBase.qml
         SettingsGroup.qml
+        SettingsViewerLoader.qml
         SettingsSidebarBase.qml
         SplashOverlay.qml
+        SurfaceExportSettingsTab.qml
         TgcSettingsTab.qml
+        TutorialOfferOverlay.qml
+        TutorialOverlay.qml
+        TutorialsSettingsPage.qml
         UiSavingSettingsTab.qml
         StandBadgeRow.qml
         StandPanelPopup.qml
+        NodesBottomPanel.qml
+        NodesConfigurator.qml
+        NodesDevicesPanel.qml
+        NodesEngine.qml
+        NodesFloatingWindow.qml
+        NodesInspector.qml
+        NodesMenu.qml
+        NodesPayloadEditor.qml
+        NodesSequenceCanvas.qml
+        NodesStore.qml
+        NodesTextField.qml
+        NodesWriter.qml
+        StatusBanner.qml
+        StatusStatBox.qml
         UsblAddressBadge.qml
+        UsblAntennaDiagPopup.qml
         UsblButton.qml
         UsblCmdMark.qml
         UsblEngine.qml
         UsblGroup.qml
         UsblHexField.qml
+        UsblNetworkCard.qml
         UsblNodesPopup.qml
         UsblOpBadge.qml
         UsblPanelSettingsPage.qml
@@ -98,10 +137,18 @@ qt_add_qml_module(kogger_app
         WidgetSizeStep.qml
         WorkspaceStore.qml
         WorkspaceView.qml
+        ExportPaths.js
         LayoutResize.js
+        NodesCheck.js
+        NodesCompile.js
+        NodesModel.js
+        NodesPayload.js
+        NodesTiming.js
         LayoutRules.js
         LayoutTree.js
         RecorderStatus.js
         StandLogic.js
+        StatusSeverity.js
+        TutorialLayout.js
         UsblNodeLogic.js
         UsblPlanLogic.js)

@@ -567,6 +567,7 @@ bool UIStateSerializer::importFromJsonFile(const QString& path)
     }
 
     const int appliedCount = applyImportedSettingsToQml(importedValues);
+    emit settingsImported();
     setLastStatus(tr("Imported %1 keys. Applied %2 in live UI. Skipped path keys: %3. "
                      "Skipped serial links: %4.%5")
                       .arg(importedValues.size())
@@ -631,7 +632,7 @@ QString UIStateSerializer::normalizePath(const QString& path)
 
 QString UIStateSerializer::majorMinorFromVersion(const QString& version)
 {
-    const QRegularExpression expression(QStringLiteral(R"((\d+)[\.-](\d+))"));
+    static const QRegularExpression expression(QStringLiteral(R"((\d+)[\.-](\d+))"));
     const QRegularExpressionMatch match = expression.match(version);
     if (!match.hasMatch()) {
         return QString();

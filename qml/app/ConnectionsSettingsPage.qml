@@ -49,6 +49,7 @@ Column {
         width: root.groupWidth
         preferredWidth: root.groupWidth
         title: qsTr("Connections")
+        iconSource: "qrc:/icons/ui/plug.svg"
         description: qsTr("Connections and logging.")
         stateStore: root.store
         stateKey: "app.connections"
@@ -57,6 +58,37 @@ Column {
         contentSpacing: Tokens.spaceMd
 
         headerActions: [
+            KCircleIconButton {
+                id: discoverBtn
+                objectName: "connectionsDiscoverChip"
+                readonly property bool _busy: typeof linkDiscovery !== "undefined" && linkDiscovery && linkDiscovery.running
+                property real pulse: 0
+                readonly property color _accent: AppPalette.accentBorder
+                width: connGroup.headerActionSize
+                height: connGroup.headerActionSize
+                cornerRadius: Tokens.radiusLg
+                borderWidth: 0
+                scaleOnHover: false
+                iconSource: "qrc:/icons/ui/radar.svg"
+                iconTintColor: _busy ? Qt.rgba(AppPalette.text.r, AppPalette.text.g, AppPalette.text.b, 0.35 + 0.65 * pulse)
+                                     : AppPalette.text
+                iconPixelSize: Math.round(connGroup.headerActionSize * 0.5)
+                toolTipText: _busy ? qsTr("Searching the local network…") : qsTr("Find KOGGER devices in the local network (UDP)")
+                fillColor:      _busy ? Qt.tint(AppPalette.chipRaised, Qt.rgba(_accent.r, _accent.g, _accent.b, 0.45 * pulse))
+                                      : AppPalette.chipRaised
+                fillHoverColor: _busy ? fillColor : AppPalette.chipRaisedHover
+                onClicked: if (root.store) root.store.discoverLanDevices()
+
+                SequentialAnimation {
+                    running: discoverBtn._busy
+                    loops: Animation.Infinite
+                    NumberAnimation { target: discoverBtn; property: "pulse"; to: 1; duration: 650; easing.type: Easing.InOutSine }
+                    NumberAnimation { target: discoverBtn; property: "pulse"; to: 0; duration: 650; easing.type: Easing.InOutSine }
+                    onRunningChanged: if (!running) discoverBtn.pulse = 0
+                }
+
+                KTutorialAnchor { key: "settings.discover" }
+            },
             KCircleIconButton {
                 readonly property bool _rec: typeof core !== "undefined" && core && (core.loggingKlf || core.loggingCsv)
                 width: connGroup.headerActionSize
@@ -71,6 +103,8 @@ Column {
                 fillColor:      _rec ? "#7F1D1D" : AppPalette.chipRaised
                 fillHoverColor: _rec ? "#991B1B" : AppPalette.chipRaisedHover
                 onClicked: if (root.store) root.store.setRecording(!root.store.isRecording)
+
+                KTutorialAnchor { key: "settings.record" }
             },
             KCircleIconButton {
                 id: reopenBtn
@@ -114,25 +148,13 @@ Column {
             }
         ]
 
-        Loader {
+        SettingsViewerLoader {
             id: connectionsLoader
+            objectName: "connectionsViewerLoader"
             width: parent.width
-            active: connGroup.expanded
-                    && (root.store ? root.store.settingsPanelOpen === true : false)
-            asynchronous: true
+            group: connGroup
+            store: root.store
             source: "qrc:/qml/devices/ConnectionViewer.qml"
-
-            onLoaded: {
-                if (item) {
-                    item.width = width
-                    item.store = root.store
-                }
-            }
-
-            onWidthChanged: {
-                if (item)
-                    item.width = width
-            }
         }
     }
 

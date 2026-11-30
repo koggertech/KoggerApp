@@ -101,8 +101,6 @@ void ComputeWorker::setBottomTrackPtr(BottomTrack* bt)
 void ComputeWorker::setSurfaceThemeId(int id)
 {
     surface_.setThemeId(id);
-
-    surface_.rebuildColorIntervals(); // перестройка интервалов цвета
 }
 
 void ComputeWorker::setSurfaceEdgeLimit(float v)
@@ -195,7 +193,7 @@ void ComputeWorker::processBundle(const WorkBundle& wb)
     // последовательно. cабы сами шлют сигналы наружу
     if (!wb.surfaceVec.isEmpty()) { // && !isCanceled()
         surface_.onUpdatedBottomTrackData(wb.surfaceVec);
-        surface_.rebuildColorIntervals();
+        surface_.ensureColorIntervals();
     }
 
     if (wb.doIsobaths && !isCanceled()) {
@@ -259,4 +257,13 @@ void ComputeWorker::reportMosaicStats(int probeWindow)
     mosaic_.fillDiagnostics(stats, probeWindow);
 
     QMetaObject::invokeMethod(dp_, "postMosaicStats", Qt::QueuedConnection, Q_ARG(QVariantMap, stats));
+}
+
+void ComputeWorker::makeSurfaceExportSnapshot(int requestId, quint64 knownRevision)
+{
+    const SurfaceExportSnapshotPtr snapshot = surface_.makeExportSnapshot(knownRevision);
+
+    QMetaObject::invokeMethod(dp_, "postSurfaceExportSnapshot", Qt::QueuedConnection,
+                              Q_ARG(int, requestId),
+                              Q_ARG(SurfaceExportSnapshotPtr, snapshot));
 }

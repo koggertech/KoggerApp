@@ -48,6 +48,15 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTORCC ON)
 
+# ── Compiler cache (ccache, when installed) ──
+find_program(KOGGER_CCACHE ccache)
+if(KOGGER_CCACHE)
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${KOGGER_CCACHE}")
+    message(STATUS "ccache: ${KOGGER_CCACHE}")
+else()
+    message(STATUS "ccache not found: compiler cache disabled")
+endif()
+
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     file(GLOB _gcc_dirs LIST_DIRECTORIES true /usr/lib/gcc/x86_64-linux-gnu/*)
     list(SORT _gcc_dirs)
@@ -74,7 +83,6 @@ qt_standard_project_setup(REQUIRES 6.8)
 set(CMAKE_AUTOUIC OFF)
 
 option(KOGGER_FLASHER          "Build device flasher"                OFF)
-option(KOGGER_SEPARATE_READING "Data reception in a separate thread" OFF)
 option(KOGGER_SCENE_TESTING    "3D scene testing"                    OFF)
 option(KOGGER_MANUAL_TESTING   "Manual testing hooks"                OFF)
 
@@ -113,6 +121,7 @@ qt_add_executable(KoggerApp
     src/ui_state_serializer.h      src/ui_state_serializer.cpp
     src/echogram_state_serializer.h src/echogram_state_serializer.cpp
     src/notifications.h            src/notifications.cpp
+    src/firmware_upgrade_session.h src/firmware_upgrade_session.cpp
     src/input_device_tracker.h     src/input_device_tracker.cpp
     src/system_battery.h           src/system_battery.cpp
     src/xtf_conf.h
@@ -125,8 +134,11 @@ qt_add_executable(KoggerApp
 
 target_compile_features(KoggerApp PRIVATE cxx_std_23)
 
-configure_file(src/kogger_revision.h.in
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/kogger_revision.h" @ONLY)
+configure_file(src/kogger_revision.cpp.in
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/kogger_revision.cpp" @ONLY)
+target_sources(KoggerApp PRIVATE
+    src/kogger_revision.h
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/kogger_revision.cpp")
 
 target_include_directories(KoggerApp PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}/generated
@@ -139,9 +151,15 @@ add_subdirectory(src/data_processor)
 add_subdirectory(src/scene2d)
 add_subdirectory(src/scene3d)
 add_subdirectory(src/device)
+add_subdirectory(src/autopilot)
 add_subdirectory(src/link)
 add_subdirectory(src/tile_engine)
 add_subdirectory(src/video)
+add_subdirectory(src/control)
+add_subdirectory(src/mission)
+add_subdirectory(src/tutorial)
+add_subdirectory(src/gamepad)
+add_subdirectory(src/helm)
 
 # Optional build flags (off by default)
 if(KOGGER_FLASHER)
@@ -149,9 +167,6 @@ if(KOGGER_FLASHER)
     target_sources(KoggerApp PRIVATE
         src/flasher/flasher.h        src/flasher/flasher.cpp
         src/flasher/deviceflasher.h  src/flasher/deviceflasher.cpp)
-endif()
-if(KOGGER_SEPARATE_READING)
-    target_compile_definitions(KoggerApp PRIVATE SEPARATE_READING)
 endif()
 if(KOGGER_SCENE_TESTING)
     target_compile_definitions(KoggerApp PRIVATE SCENE_TESTING)
@@ -184,6 +199,25 @@ add_subdirectory(qml/app)
 
 target_link_libraries(KoggerApp PRIVATE
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,kogger_kqml_types,kogger_controls,kogger_menus,kogger_settings,kogger_devices,kogger_scene2d,kogger_scene3d,kogger_app>")
+
+set_target_properties(KoggerApp PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
+
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.1)
+    set_property(TARGET KoggerApp PROPERTY AUTOMOC_INCLUDE_DIRECTORIES
+        "$<TARGET_PROPERTY:KoggerApp,INCLUDE_DIRECTORIES>")
+endif()
+
+get_target_property(_kogger_qtcore_type Qt6::Core TYPE)
+if(_kogger_qtcore_type STREQUAL "SHARED_LIBRARY")
+    set_target_properties(KoggerApp PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+endif()
+
+if(KOGGER_CCACHE)
+    add_custom_command(TARGET KoggerApp POST_BUILD
+        COMMAND "${KOGGER_CCACHE}" --show-stats
+        COMMAND "${KOGGER_CCACHE}" --zero-stats
+        VERBATIM)
+endif()
 
 qt_add_translations(KoggerApp
     TS_FILES
@@ -230,12 +264,44 @@ elseif(UNIX)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
         target_compile_definitions(KoggerApp PRIVATE LINUX_ES)
         target_link_libraries(KoggerApp PRIVATE GLESv2 png brotlidec
-            "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/aarch64/libfreetype.a")
+            "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/linux-aarch64/libfreetype.a")
         target_sources(KoggerApp PRIVATE platform/android/shaders.qrc)
     else()
         target_compile_definitions(KoggerApp PRIVATE LINUX_DESKTOP)
         target_link_libraries(KoggerApp PRIVATE GL
-            "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/gcc/libfreetype.a")
+            "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/linux-x86_64/libfreetype.a")
         target_sources(KoggerApp PRIVATE resources/shaders.qrc)
     endif()
+endif()
+
+# ── SDL3 game controllers (optional per kit) ──
+set(KOGGER_SDL3_DIR "${CMAKE_SOURCE_DIR}/third_party/sdl3")
+if(ANDROID)
+    set(KOGGER_SDL3_LIB "${KOGGER_SDL3_DIR}/lib/${CMAKE_ANDROID_ARCH_ABI}/libSDL3.so")
+elseif(WIN32)
+    set(KOGGER_SDL3_LIB "${KOGGER_SDL3_DIR}/lib/llvm-mingw-x64/libSDL3.a")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
+    set(KOGGER_SDL3_LIB "${KOGGER_SDL3_DIR}/lib/linux-aarch64/libSDL3.a")
+else()
+    set(KOGGER_SDL3_LIB "${KOGGER_SDL3_DIR}/lib/linux-x86_64/libSDL3.a")
+endif()
+if(EXISTS "${KOGGER_SDL3_LIB}")
+    target_compile_definitions(KoggerApp PRIVATE KOGGER_SDL3 SDL_MAIN_HANDLED)
+    target_include_directories(KoggerApp PRIVATE "${KOGGER_SDL3_DIR}/include")
+    target_link_libraries(KoggerApp PRIVATE "${KOGGER_SDL3_LIB}")
+    if(ANDROID)
+        foreach(abi IN LISTS QT_ANDROID_ABIS)
+            if(EXISTS "${KOGGER_SDL3_DIR}/lib/${abi}/libSDL3.so")
+                set_property(TARGET KoggerApp APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
+                    "${KOGGER_SDL3_DIR}/lib/${abi}/libSDL3.so")
+            endif()
+        endforeach()
+    elseif(WIN32)
+        target_link_libraries(KoggerApp PRIVATE
+            setupapi winmm imm32 version ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 kernel32)
+    else()
+        target_link_libraries(KoggerApp PRIVATE dl pthread m)
+    endif()
+else()
+    message(STATUS "SDL3 not found (${KOGGER_SDL3_LIB}): gamepad support disabled")
 endif()
