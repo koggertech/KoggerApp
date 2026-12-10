@@ -135,6 +135,23 @@ Steps:
 - Build > Build Project
 - Install the generated `.apk` on a device
 
+Qt plugins in the APK are listed explicitly in the Android branch of `CMakeLists.txt`, so the APK contents do not depend on which extra Qt modules are installed on the build machine:
+
+| Plugin type | Packaged | Used for |
+|---|---|---|
+| `platforms` | `QAndroidIntegrationPlugin` | Android platform |
+| `imageformats` | `QSvgPlugin`, `QJpegPlugin` | SVG icons, JPEG map tiles (PNG support is built into Qt) |
+| `iconengines` | `QSvgIconPlugin` | SVG icon engine |
+| `multimedia` | `QFFmpegMediaPlugin`, `QAndroidMediaPlugin` | video output |
+| `networkinformation` | `QAndroidNetworkInformationPlugin` | online/metered status |
+| `position` | Android, NMEA and poll position sources | device location |
+| `sqldrivers` | `QSQLiteDriverPlugin` | tile cache, mosaic database |
+| `tls` | `QTlsBackendOpenSSLPlugin` | HTTPS |
+| `platforminputcontexts` | none | the Android keyboard is handled by the platform plugin |
+| `qmltooling` | none; Debug builds keep the QML debugging plugins | QML debugging |
+
+To add a plugin, put its `Qt6::` target name without the prefix on the matching `kogger_android_plugins(<type> ...)` line, or add a line for a new type; configure stops if the Qt installation does not know the name. After changing the list, delete `android-build-KoggerApp/` in the build directory before building: `androiddeployqt` never removes libraries left there by an earlier build.
+
 🐧 Linux (x86_64)  
 Compiler: Clang 18.1.3  
 Qt version: Qt 6.8.3 (gcc_64)  

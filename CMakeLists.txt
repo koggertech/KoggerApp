@@ -69,12 +69,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     endif()
 endif()
 
-list(APPEND QT_SKIP_AUTO_PLUGIN_INCLUSION
-    QMYSQLDriverPlugin
-    QMimerSQLDriverPlugin
-    QODBCDriverPlugin
-    QPSQLDriverPlugin)
-
 find_package(Qt6 REQUIRED COMPONENTS
     Core Gui Qml Quick QuickControls2 Network Sql Concurrent Positioning Svg Multimedia LinguistTools)
 
@@ -250,6 +244,36 @@ if(ANDROID)
         "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/${CMAKE_ANDROID_ARCH_ABI}/libfreetype.a"
         z)
     target_sources(KoggerApp PRIVATE platform/android/shaders.qrc)
+
+    # ── Qt plugins packaged into the APK ──
+    function(kogger_android_plugins type)
+        set(plugins "")
+        foreach(plugin IN LISTS ARGN)
+            if(NOT TARGET Qt6::${plugin})
+                message(FATAL_ERROR "Qt plugin Qt6::${plugin} (${type}) is not known to this Qt installation")
+            endif()
+            list(APPEND plugins Qt6::${plugin})
+        endforeach()
+        qt_import_plugins(KoggerApp INCLUDE_BY_TYPE ${type} ${plugins})
+    endfunction()
+    kogger_android_plugins(platforms          QAndroidIntegrationPlugin)
+    kogger_android_plugins(imageformats       QSvgPlugin QJpegPlugin)
+    kogger_android_plugins(iconengines        QSvgIconPlugin)
+    kogger_android_plugins(multimedia         QFFmpegMediaPlugin QAndroidMediaPlugin)
+    kogger_android_plugins(networkinformation QAndroidNetworkInformationPlugin)
+    kogger_android_plugins(position
+        QGeoPositionInfoSourceFactoryAndroidPlugin
+        QGeoPositionInfoSourceFactoryNmeaPlugin
+        QGeoPositionInfoSourceFactoryPollPlugin)
+    kogger_android_plugins(sqldrivers         QSQLiteDriverPlugin)
+    kogger_android_plugins(tls                QTlsBackendOpenSSLPlugin)
+    qt_import_plugins(KoggerApp EXCLUDE_BY_TYPE platforminputcontexts)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        qt_import_plugins(KoggerApp EXCLUDE Qt6::QQuick3DProfilerAdapterFactoryPlugin)
+    else()
+        qt_import_plugins(KoggerApp EXCLUDE_BY_TYPE qmltooling)
+    endif()
+
     if(NOT ANDROID_SDK_ROOT)
         set(ANDROID_SDK_ROOT "$ENV{ANDROID_SDK_ROOT}")
     endif()
