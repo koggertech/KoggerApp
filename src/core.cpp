@@ -2,6 +2,7 @@
 
 #include <QSettings>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <cstring>
 #include <utility>
@@ -2338,8 +2339,6 @@ void Core::resetAim()
 
 void Core::UILoad(QObject* object, const QUrl& url)
 {
-    Q_UNUSED(url)
-
     loadLLARefFromSettings();
 
 #if !defined(Q_OS_ANDROID)
@@ -2348,6 +2347,13 @@ void Core::UILoad(QObject* object, const QUrl& url)
     auto hotkeysVariant = HotkeysManager::toVariantMap(hotkeysMap);
     qmlAppEnginePtr_->rootContext()->setContextProperty("hotkeysMapScan", hotkeysVariant);
 #endif
+
+    if (!object) {
+        qCritical().noquote() << "Core: QML root object was not created from" << url.toString()
+                              << "- UI initialisation aborted, exiting";
+        QCoreApplication::exit(EXIT_FAILURE);
+        return;
+    }
 
     scene3dViewPtr_ = object->findChild<GraphicsScene3dView*> ();
     syncLoupePlot3dPtr_.clear();
