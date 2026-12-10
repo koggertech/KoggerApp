@@ -86,6 +86,29 @@ and run:
 ### 🧱 *Build Instructions*
 *KoggerApp* is a cross-platform C++ Qt QML project, built with **CMake** (CMake ≥ 3.22, 4.1+ recommended, Qt 6.8.3, C++23). You can build it on Windows, Linux, and Android using the appropriate Qt kits and compilers. The easiest way is to open the top-level `CMakeLists.txt` in Qt Creator, select a kit, and build; a command-line example is given for Linux below.
 
+📦 Required Qt modules  
+Besides the base Qt 6.8.3 kit, every platform (Windows, Linux, both Android ABIs) needs these add-on modules. CMake configure stops with an error when one of them is missing.
+
+| Module | Maintenance Tool / aqtinstall name | Used for |
+|---|---|---|
+| Qt Multimedia | `qtmultimedia` | video |
+| Qt Positioning | `qtpositioning` | location |
+| Qt Serial Port | `qtserialport` | serial links (on Android only its headers are used; the serial code there is built in) |
+| Qt 5 Compatibility Module | `qt5compat` | `Qt5Compat.GraphicalEffects` in QML |
+| Qt Shader Tools | `qtshadertools` | loaded at runtime by `Qt5Compat.GraphicalEffects` |
+
+Installing with aqtinstall (`pip install aqtinstall`):
+```bash
+MODULES="qtmultimedia qtpositioning qtserialport qt5compat qtshadertools"
+# Windows, LLVM-MinGW
+aqt install-qt windows desktop 6.8.3 win64_llvm_mingw -m $MODULES
+# Linux
+aqt install-qt linux desktop 6.8.3 linux_gcc_64 -m $MODULES
+# Android: both ABIs of the universal APK
+aqt install-qt all_os android 6.8.3 android_arm64_v8a -m $MODULES
+aqt install-qt all_os android 6.8.3 android_armv7 -m $MODULES
+```
+
 🪟 Windows (x86_64):  
 Compiler: LLVM-MinGW 17.0.6  
 Qt version: Qt 6.8.3 (llvm-mingw_64)  
@@ -99,9 +122,16 @@ Steps:
 Compiler: Clang from NDK 27.3.13750724  
 Qt version: Qt 6.8.3 (android_arm64_v8a)  
 Set up the Android SDK/NDK in Qt Creator (Tools > Options > Devices > Android)  
+Requirements besides the SDK/NDK:
+- Qt for Android for **both** ABIs, `android_arm64_v8a` and `android_armv7`, each with the modules listed above. The desktop Qt used as the Android host (`QT_HOST_PATH`) needs `qtshadertools` too, otherwise configure fails on `Qt6ShaderToolsTools`.
+- OpenSSL for Android (HTTPS/TLS, e.g. map tiles), the same package Qt Creator's Android settings download:  
+  `git clone https://github.com/KDAB/android_openssl.git "$ANDROID_SDK_ROOT/android_openssl"`  
+  Configure stops when `$ANDROID_SDK_ROOT/android_openssl/android_openssl.cmake` is missing. `-DKOGGER_ANDROID_OPENSSL=OFF` builds the APK without OpenSSL on purpose: HTTPS/TLS will not work in it.
+- JDK 17–23 (17 or 21 recommended): Android Gradle Plugin 8.6 needs JDK 17 or newer, and the project's Gradle 8.10 does not run on JDK 24 or newer.
+
 Steps:
 - Open `CMakeLists.txt` in Qt Creator
-- Select the Android (arm64-v8a) kit — a single kit produces a **universal APK** with both ABIs; keep the `android_armeabi_v7a` Qt installation present for the second-ABI sub-build
+- Select the Android (arm64-v8a) kit — a single kit produces a **universal APK** with both ABIs; keep the `android_armv7` Qt installation present for the second-ABI sub-build
 - Build > Build Project
 - Install the generated `.apk` on a device
 

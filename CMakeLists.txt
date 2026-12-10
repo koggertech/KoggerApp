@@ -78,6 +78,9 @@ list(APPEND QT_SKIP_AUTO_PLUGIN_INCLUSION
 find_package(Qt6 REQUIRED COMPONENTS
     Core Gui Qml Quick QuickControls2 Network Sql Concurrent Positioning Svg Multimedia LinguistTools)
 
+# ── Qt modules needed only at runtime by QML (presence check, not linked) ──
+find_package(Qt6 REQUIRED COMPONENTS Core5Compat ShaderTools)
+
 qt_standard_project_setup(REQUIRES 6.8)
 
 set(CMAKE_AUTOUIC OFF)
@@ -85,6 +88,7 @@ set(CMAKE_AUTOUIC OFF)
 option(KOGGER_FLASHER          "Build device flasher"                OFF)
 option(KOGGER_SCENE_TESTING    "3D scene testing"                    OFF)
 option(KOGGER_MANUAL_TESTING   "Manual testing hooks"                OFF)
+option(KOGGER_ANDROID_OPENSSL  "Bundle OpenSSL into the Android APK" ON)
 
 qt_add_executable(KoggerApp
     src/main.cpp
@@ -234,6 +238,8 @@ endif()
 
 # ── Platform branches ────────────────────────────────────────────────────
 if(ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS SerialPort)
+    list(APPEND QT_ANDROID_MULTI_ABI_FORWARD_VARS KOGGER_ANDROID_OPENSSL)
     set_target_properties(KoggerApp PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_SOURCE_DIR}/platform/android
         QT_ANDROID_VERSION_NAME "${KOGGER_VERSION}"
@@ -247,9 +253,21 @@ if(ANDROID)
     if(NOT ANDROID_SDK_ROOT)
         set(ANDROID_SDK_ROOT "$ENV{ANDROID_SDK_ROOT}")
     endif()
-    if(EXISTS "${ANDROID_SDK_ROOT}/android_openssl/android_openssl.cmake")
-        include("${ANDROID_SDK_ROOT}/android_openssl/android_openssl.cmake")
+    if(KOGGER_ANDROID_OPENSSL)
+        set(_kogger_openssl_cmake "${ANDROID_SDK_ROOT}/android_openssl/android_openssl.cmake")
+        if(NOT EXISTS "${_kogger_openssl_cmake}")
+            message(FATAL_ERROR
+                "OpenSSL for Android not found: ${_kogger_openssl_cmake}\n"
+                "(ANDROID_SDK_ROOT = '${ANDROID_SDK_ROOT}')\n"
+                "Without it the APK has no libssl/libcrypto and HTTPS/TLS does not work.\n"
+                "Install it:\n"
+                "  git clone https://github.com/KDAB/android_openssl.git \"${ANDROID_SDK_ROOT}/android_openssl\"\n"
+                "or configure with -DKOGGER_ANDROID_OPENSSL=OFF to build without OpenSSL.")
+        endif()
+        include("${_kogger_openssl_cmake}")
         add_android_openssl_libraries(KoggerApp)
+    else()
+        message(WARNING "KOGGER_ANDROID_OPENSSL is OFF: the APK has no OpenSSL, HTTPS/TLS will not work")
     endif()
     add_subdirectory(platform/android/src)
 elseif(WIN32)
