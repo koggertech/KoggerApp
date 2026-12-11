@@ -57,7 +57,8 @@ else()
     message(STATUS "ccache not found: compiler cache disabled")
 endif()
 
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# ── Clang on native x86_64 Linux: libstdc++ of the newest host GCC; cross builds take GCC from the sysroot ──
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     file(GLOB _gcc_dirs LIST_DIRECTORIES true /usr/lib/gcc/x86_64-linux-gnu/*)
     list(SORT _gcc_dirs)
     list(REVERSE _gcc_dirs)
@@ -305,7 +306,7 @@ elseif(UNIX)
     target_link_libraries(KoggerApp PRIVATE Qt6::Widgets Qt6::SerialPort)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
         target_compile_definitions(KoggerApp PRIVATE LINUX_ES)
-        target_link_libraries(KoggerApp PRIVATE GLESv2 png brotlidec
+        target_link_libraries(KoggerApp PRIVATE GLESv2 png brotlidec z
             "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/linux-aarch64/libfreetype.a")
         target_sources(KoggerApp PRIVATE platform/android/shaders.qrc)
     else()

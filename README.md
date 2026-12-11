@@ -157,7 +157,7 @@ Compiler: Clang 18.1.3
 Qt version: Qt 6.8.3 (gcc_64)  
 
 Build dependencies besides Qt itself:
-- Debian / Ubuntu: `sudo apt install build-essential cmake ninja-build libgl1-mesa-dev`
+- Debian / Ubuntu: `sudo apt install build-essential cmake ninja-build libgl1-mesa-dev libpulse0`
 - Fedora / RHEL: `sudo dnf install gcc-c++ cmake ninja-build mesa-libGL-devel`
 - Arch / Manjaro: `sudo pacman -S base-devel cmake ninja mesa`
 - openSUSE: `sudo zypper install gcc-c++ cmake ninja Mesa-libGL-devel`
@@ -172,6 +172,14 @@ cmake -S . -B build -G Ninja \
 cmake --build build -j"$(nproc)"
 ./build/KoggerApp
 ```
+
+🐧 Linux (aarch64)  
+Compiler: Clang 18.1.3  
+Qt version: Qt 6.8.3 (gcc_arm64)  
+
+On aarch64 the app renders with OpenGL ES 2 instead of desktop OpenGL and links `GLESv2`, `png`
+and `brotlidec`; the aarch64 FreeType archive also needs zlib. Besides the Linux packages above,
+install (Debian / Ubuntu names) `libgles-dev libpng-dev libbrotli-dev zlib1g-dev`.
 
 ⚡ Faster rebuilds (optional)  
 If [ccache](https://ccache.dev) is installed, CMake picks it up automatically and objects whose sources did not change (after switching branches, `git reset`, a clean rebuild) are taken from the cache instead of being recompiled. Without it the build works as before.
