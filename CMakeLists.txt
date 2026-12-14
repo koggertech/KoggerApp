@@ -297,6 +297,9 @@ if(ANDROID)
     add_subdirectory(platform/android/src)
 elseif(WIN32)
     set_target_properties(KoggerApp PROPERTIES WIN32_EXECUTABLE ON)
+    # ── Release: CodeView debug info into KoggerApp.pdb next to the exe, no COFF symbol table in the exe ──
+    target_compile_options(KoggerApp PRIVATE "$<$<CONFIG:Release>:-g;-gcodeview>")
+    target_link_options(KoggerApp PRIVATE "$<$<CONFIG:Release>:-Wl,--pdb=;-Wl,-Xlink=-pdbaltpath:KoggerApp.pdb>")
     find_package(Qt6 REQUIRED COMPONENTS Widgets SerialPort)
     target_link_libraries(KoggerApp PRIVATE Qt6::Widgets Qt6::SerialPort opengl32
         "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/llvm-mingw-x64/libfreetype.a")
