@@ -67,12 +67,12 @@ Supported versions: Windows 10 (1809 or later), 11.
 Supported versions: Android 9.0 (Pie, level 28) and above.  
 A single **universal .apk** carries both ABIs, so there is no per-device variant to choose — download that one file and install it. You may need to enable "Install from unknown sources" in your device settings.
 
-🐧 Linux (x86_64, AppImage):  
-The AppImage bundles Qt and the application's own libraries — it runs on any modern x86_64 distribution with **glibc 2.39 or newer**. The AppImage is built on Ubuntu 24.04, and glibc is never bundled into an AppImage; check yours with `ldd --version`.
+🐧 Linux (x86_64 and aarch64, AppImage):  
+The AppImage bundles Qt and the application's own libraries — it runs on any modern distribution with **glibc 2.39 or newer**. Both AppImages are built against Ubuntu 24.04, and glibc is never bundled into an AppImage; check yours with `ldd --version`. The GPU driver, X11/Wayland client libraries, fonts and audio come from the system. The app runs in an X11 or a Wayland session; without a desktop (kiosk, framebuffer) start it with `QT_QPA_PLATFORM=eglfs`.
 
-Runs on: Ubuntu 24.04+, Linux Mint 22+, Pop!_OS 24.04+, elementary OS 8+, Debian 13+, Fedora 40+, RHEL / Rocky / AlmaLinux 10+, Arch / Manjaro / EndeavourOS and openSUSE Tumbleweed.
+Runs on: Ubuntu 24.04+, Linux Mint 22+, Pop!_OS 24.04+, elementary OS 8+, Debian 13+, Fedora 40+, RHEL / Rocky / AlmaLinux 10+, Arch / Manjaro / EndeavourOS and openSUSE Tumbleweed; aarch64 also Raspberry Pi OS based on Debian 13 (bookworm-based images have glibc 2.36 and do not run it).
 
-Download the .AppImage file and make it executable:
+Download the .AppImage file for your architecture and make it executable:
 ```bash
 chmod +x KoggerApp_version_linux_x86_64.AppImage
 ```
@@ -180,6 +180,21 @@ Qt version: Qt 6.8.3 (gcc_arm64)
 On aarch64 the app renders with OpenGL ES 2 instead of desktop OpenGL and links `GLESv2`, `png`
 and `brotlidec`; the aarch64 FreeType archive also needs zlib. Besides the Linux packages above,
 install (Debian / Ubuntu names) `libgles-dev libpng-dev libbrotli-dev zlib1g-dev`.
+
+📦 AppImage (x86_64 and aarch64)  
+`scripts/linux_deploy_release.sh` packs a Release build into
+`out_x64/KoggerApp-<version>-x86_64.AppImage` (or `out_aarch64/KoggerApp-<version>-aarch64.AppImage`).
+The architecture and the Qt kit are taken from the binary itself.
+```bash
+sudo apt install patchelf squashfs-tools python3 curl
+scripts/linux_deploy_release.sh
+```
+- By default it packs `build/Desktop_Qt_6_8_3-Release` — Qt Creator's Release directory for the
+  "Desktop Qt 6.8.3" kit. Another build directory: `BUILD_DIR=<dir> scripts/linux_deploy_release.sh`.
+- The first run downloads the AppImage runtime (pinned by SHA-256) into the output folder and
+  reuses it afterwards.
+- A cross build also needs `QT_HOST_DIR` (the host Qt, for `qmlimportscanner`) and
+  `KOGGER_SYSROOT` (the target sysroot the binary was linked against).
 
 ⚡ Faster rebuilds (optional)  
 If [ccache](https://ccache.dev) is installed, CMake picks it up automatically and objects whose sources did not change (after switching branches, `git reset`, a clean rebuild) are taken from the cache instead of being recompiled. Without it the build works as before.

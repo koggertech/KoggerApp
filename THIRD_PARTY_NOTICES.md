@@ -33,7 +33,18 @@ that altered files are marked as such.
 the ArduPilot firmware sources, GPL v3 like this application, copyright the ArduPilot Development
 Team. It is bundled as one file derived by a script, so the parameter window works offline.
 
+**Linux AppImage.** Besides Qt and FFmpeg, the AppImage carries the shared libraries they depend on
+that a Linux system does not always provide, taken unmodified from Ubuntu 24.04 packages: GLib,
+D-Bus, PulseAudio with libsndfile and its codecs (FLAC, Ogg Vorbis, Opus, LAME, mpg123), systemd,
+libgcrypt, the xcb utility libraries, xkbcommon, Wayland and others. Each package's Debian copyright
+file — authors, licence and licence text — ships next to them inside the AppImage as
+`usr/share/doc/<package>/copyright`. Their sources are in the Ubuntu archive under the same package
+names. ICU 73.2 comes with the Qt installation rather than from Ubuntu (Qt Core needs it); it is
+under the Unicode license, whose text ships as `usr/share/doc/icu/LICENSE` and is kept in
+[third_party/icu/LICENSE](third_party/icu/LICENSE).
+
 Provenance and what exactly is vendored: [third_party/ffmpeg/README.md](third_party/ffmpeg/README.md),
 [third_party/freetype/README.md](third_party/freetype/README.md),
 [third_party/sdl3/README.md](third_party/sdl3/README.md),
+[third_party/icu/README.md](third_party/icu/README.md),
 [third_party/ardupilot_params/README.md](third_party/ardupilot_params/README.md).
