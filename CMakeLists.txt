@@ -304,8 +304,11 @@ elseif(WIN32)
 elseif(UNIX)
     find_package(Qt6 REQUIRED COMPONENTS Widgets SerialPort)
     target_link_libraries(KoggerApp PRIVATE Qt6::Widgets Qt6::SerialPort)
+    target_link_options(KoggerApp PRIVATE $<$<CONFIG:Release>:-s>)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
         target_compile_definitions(KoggerApp PRIVATE LINUX_ES)
+        # ── GLES only: --as-needed drops libGLX/libOpenGL that Qt6::Gui adds through OpenGL::GL; x86_64 renders with desktop GL ──
+        target_link_options(KoggerApp PRIVATE "LINKER:--as-needed")
         target_link_libraries(KoggerApp PRIVATE GLESv2 png brotlidec z
             "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/linux-aarch64/libfreetype.a")
         target_sources(KoggerApp PRIVATE platform/android/shaders.qrc)
