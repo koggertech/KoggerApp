@@ -18,7 +18,7 @@ exact steps that produced every file here.
 | `arm64-v8a` | `libSDL3.so` | shared, NDK r27d, `android-28`, 16 KB page aligned |
 | `armeabi-v7a` | `libSDL3.so` | shared, NDK r27d, `android-28` |
 | `linux-x86_64` | `libSDL3.a` | static, Clang 18.1.3, glibc 2.39 (Ubuntu 24.04), udev |
-| `linux-aarch64` | `libSDL3.a` | static, aarch64 Linux (native or cross) — not built yet |
+| `linux-aarch64` | `libSDL3.a` | static, Clang 18.1.3 cross from x86_64, glibc 2.39 (Ubuntu 24.04 arm64 sysroot), udev |
 
 ## Configuration
 
@@ -33,8 +33,8 @@ Video is off on desktop and on for Android.
 ## Linking
 
 The root `CMakeLists.txt` (block "SDL3 game controllers") picks `lib/<kit>/` for the kit being
-built. When the file is missing — today the `linux-aarch64` kit — the app still builds, just
-without game controller support, and CMake prints a `STATUS` line saying so. Adding a library here
+built. When the file is missing the app still builds, just without game controller support, and
+CMake prints a `STATUS` line saying so. Adding a library here
 is all it takes to enable a kit; no CMake change is needed.
 
 Static archives need system libraries next to them: on Windows `setupapi winmm imm32 version
@@ -109,8 +109,8 @@ library shows LOAD alignment `0x4000` (16 KB pages).
 
 ### 5. Linux — `lib/linux-x86_64/libSDL3.a`, `lib/linux-aarch64/libSDL3.a`
 
-Packages (Ubuntu/Debian): `cmake ninja-build clang pkg-config libudev-dev`; cross-compiling for
-aarch64 adds `gcc-aarch64-linux-gnu g++-aarch64-linux-gnu`. Without `libudev-dev` SDL builds
+Packages (Ubuntu/Debian): `cmake ninja-build clang pkg-config libudev-dev`; the aarch64 archive is
+cross-compiled with the app's own cross setup instead (below). Without `libudev-dev` SDL builds
 without udev hotplug (with it, SDL `dlopen`s `libudev.so.1` at run time — no link dependency).
 Directory names on Linux name the OS and CPU, not the compiler: SDL is plain C, so the archive
 links into the app whichever of GCC or Clang built it — what ties it to a system is glibc (below).
@@ -132,13 +132,43 @@ cmake --build build-linux
 strip --strip-debug build-linux/libSDL3.a
 ```
 
-Run that on an x86_64 host for `linux-x86_64` with `-DCMAKE_C_COMPILER=clang` added, or on the
-Raspberry Pi itself for `linux-aarch64`. To cross-compile for `linux-aarch64` from x86_64, add
-`-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++`
-and strip with `aarch64-linux-gnu-strip`. The same glibc rule applies to the Pi image.
+Run that on an Ubuntu 24.04 x86_64 host for `linux-x86_64`, with `-DCMAKE_C_COMPILER=clang` added.
 
-Check the result: `readelf -p .comment` on the archive names the compiler, and
-`nm -u libSDL3.a | grep -E '__isoc23_|strlcpy'` shows whether it needs glibc ≥ 2.38.
+`linux-aarch64` is cross-compiled on the same kind of x86_64 host with Clang 18 + lld
+(`clang-18 lld-18 llvm-18`) and the Ubuntu 24.04 arm64 sysroot the app's aarch64 build uses: the
+`noble` release pocket of `ports.ubuntu.com`, unpacked with `mmdebstrap --variant=extract`, with
+the merged-`/usr` links (`lib`, `bin`, `sbin` → `usr/…`) added and absolute symlinks made relative
+to the sysroot root. The sysroot carries `libudev-dev:arm64`, so udev hotplug is on as on x86_64.
+The toolchain file is the app's own `cmake/toolchains/linux-aarch64-clang.cmake` (`<KoggerApp>` =
+this repository's checkout):
+
+```bash
+export KOGGER_SYSROOT=~/sysroots/noble-arm64
+cmake -S SDL3-3.4.2 -B build-linux-aarch64 <COMMON> -DCMAKE_TOOLCHAIN_FILE=<KoggerApp>/cmake/toolchains/linux-aarch64-clang.cmake -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_VIDEO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+cmake --build build-linux-aarch64
+llvm-strip-18 --strip-debug build-linux-aarch64/libSDL3.a
+```
+
+The archive carries no build path, and the sysroot comes from the frozen `noble` release pocket;
+a second build in another directory with the same tarball and Clang
+(`Ubuntu clang version 18.1.3 (1ubuntu1)`) gave the same bytes: SHA-256
+`e1497c14141b174ba5b9c8b718ba17d9ab39bad78348698d35637d50b4f6a19f`.
+hidapi uses hidraw only on both Linux kits — `libusb-1.0` is not found (`SDL_HIDAPI_LIBUSB` ends
+up `OFF`).
+
+Check the result:
+
+- `readelf -h libSDL3.a | grep -m1 Machine` — `Advanced Micro Devices X86-64` / `AArch64`;
+- `readelf -p .comment libSDL3.a` names the compiler — `Ubuntu clang version 18.1.3 (1ubuntu1)`
+  for both Linux kits;
+- `nm -u libSDL3.a | grep -E '__isoc23_|strlcpy'` lists symbols on both Linux kits: they need
+  glibc ≥ 2.38;
+- the configure summary says `Joystick drivers: hidapi linux virtual`.
+
+Otherwise the two Linux archives import the same symbols, except that aarch64 also needs the
+outline-atomics helpers `__aarch64_cas*`/`__aarch64_swp*`/`__aarch64_ldadd*` (from libgcc, which
+the compiler driver links) and `feholdexcept`/`fesetenv` (libm), while x86_64 imports
+`ceil`/`floor`/`round`/`trunc`, which are single instructions on aarch64.
 
 ### 6. Copy into this directory
 

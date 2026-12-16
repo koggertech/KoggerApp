@@ -21,6 +21,7 @@
 #include <QHostAddress>
 #include <QDebug>
 #include <algorithm>
+#include <cstdlib>
 #if defined(Q_OS_WIN)
 #include <QAccessible>
 #include <windows.h>
@@ -593,8 +594,11 @@ int main(int argc, char *argv[])
     QPointer<QQuickWindow> mainWindow;
     QObject::connect(&engine,   &QQmlApplicationEngine::objectCreated,
                      &app,      [url](QObject *obj, const QUrl &objUrl) {
-                                    if (!obj && url == objUrl)
-                                        QCoreApplication::exit(-1);
+                                    if (!obj && url == objUrl) {
+                                        qCritical().noquote() << "Failed to load" << objUrl.toString()
+                                                              << "- see the QML errors above; exiting";
+                                        QCoreApplication::exit(EXIT_FAILURE);
+                                    }
                                 }, Qt::QueuedConnection);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
                      &uiStateSerializer, [url](QObject* obj, const QUrl& objUrl) {

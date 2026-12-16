@@ -57,7 +57,8 @@ else()
     message(STATUS "ccache not found: compiler cache disabled")
 endif()
 
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# ── Clang on native x86_64 Linux: libstdc++ of the newest host GCC; cross builds take GCC from the sysroot ──
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     file(GLOB _gcc_dirs LIST_DIRECTORIES true /usr/lib/gcc/x86_64-linux-gnu/*)
     list(SORT _gcc_dirs)
     list(REVERSE _gcc_dirs)
@@ -69,14 +70,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     endif()
 endif()
 
-list(APPEND QT_SKIP_AUTO_PLUGIN_INCLUSION
-    QMYSQLDriverPlugin
-    QMimerSQLDriverPlugin
-    QODBCDriverPlugin
-    QPSQLDriverPlugin)
-
 find_package(Qt6 REQUIRED COMPONENTS
     Core Gui Qml Quick QuickControls2 Network Sql Concurrent Positioning Svg Multimedia LinguistTools)
+
+# ── Qt modules needed only at runtime by QML (presence check, not linked) ──
+find_package(Qt6 REQUIRED COMPONENTS Core5Compat ShaderTools)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -85,6 +83,7 @@ set(CMAKE_AUTOUIC OFF)
 option(KOGGER_FLASHER          "Build device flasher"                OFF)
 option(KOGGER_SCENE_TESTING    "3D scene testing"                    OFF)
 option(KOGGER_MANUAL_TESTING   "Manual testing hooks"                OFF)
+option(KOGGER_ANDROID_OPENSSL  "Bundle OpenSSL into the Android APK" ON)
 
 qt_add_executable(KoggerApp
     src/main.cpp
@@ -234,6 +233,8 @@ endif()
 
 # ── Platform branches ────────────────────────────────────────────────────
 if(ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS SerialPort)
+    list(APPEND QT_ANDROID_MULTI_ABI_FORWARD_VARS KOGGER_ANDROID_OPENSSL)
     set_target_properties(KoggerApp PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_SOURCE_DIR}/platform/android
         QT_ANDROID_VERSION_NAME "${KOGGER_VERSION}"
@@ -244,16 +245,61 @@ if(ANDROID)
         "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/${CMAKE_ANDROID_ARCH_ABI}/libfreetype.a"
         z)
     target_sources(KoggerApp PRIVATE platform/android/shaders.qrc)
+
+    # ── Qt plugins packaged into the APK ──
+    function(kogger_android_plugins type)
+        set(plugins "")
+        foreach(plugin IN LISTS ARGN)
+            if(NOT TARGET Qt6::${plugin})
+                message(FATAL_ERROR "Qt plugin Qt6::${plugin} (${type}) is not known to this Qt installation")
+            endif()
+            list(APPEND plugins Qt6::${plugin})
+        endforeach()
+        qt_import_plugins(KoggerApp INCLUDE_BY_TYPE ${type} ${plugins})
+    endfunction()
+    kogger_android_plugins(platforms          QAndroidIntegrationPlugin)
+    kogger_android_plugins(imageformats       QSvgPlugin QJpegPlugin)
+    kogger_android_plugins(iconengines        QSvgIconPlugin)
+    kogger_android_plugins(multimedia         QFFmpegMediaPlugin QAndroidMediaPlugin)
+    kogger_android_plugins(networkinformation QAndroidNetworkInformationPlugin)
+    kogger_android_plugins(position
+        QGeoPositionInfoSourceFactoryAndroidPlugin
+        QGeoPositionInfoSourceFactoryNmeaPlugin
+        QGeoPositionInfoSourceFactoryPollPlugin)
+    kogger_android_plugins(sqldrivers         QSQLiteDriverPlugin)
+    kogger_android_plugins(tls                QTlsBackendOpenSSLPlugin)
+    qt_import_plugins(KoggerApp EXCLUDE_BY_TYPE platforminputcontexts)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        qt_import_plugins(KoggerApp EXCLUDE Qt6::QQuick3DProfilerAdapterFactoryPlugin)
+    else()
+        qt_import_plugins(KoggerApp EXCLUDE_BY_TYPE qmltooling)
+    endif()
+
     if(NOT ANDROID_SDK_ROOT)
         set(ANDROID_SDK_ROOT "$ENV{ANDROID_SDK_ROOT}")
     endif()
-    if(EXISTS "${ANDROID_SDK_ROOT}/android_openssl/android_openssl.cmake")
-        include("${ANDROID_SDK_ROOT}/android_openssl/android_openssl.cmake")
+    if(KOGGER_ANDROID_OPENSSL)
+        set(_kogger_openssl_cmake "${ANDROID_SDK_ROOT}/android_openssl/android_openssl.cmake")
+        if(NOT EXISTS "${_kogger_openssl_cmake}")
+            message(FATAL_ERROR
+                "OpenSSL for Android not found: ${_kogger_openssl_cmake}\n"
+                "(ANDROID_SDK_ROOT = '${ANDROID_SDK_ROOT}')\n"
+                "Without it the APK has no libssl/libcrypto and HTTPS/TLS does not work.\n"
+                "Install it:\n"
+                "  git clone https://github.com/KDAB/android_openssl.git \"${ANDROID_SDK_ROOT}/android_openssl\"\n"
+                "or configure with -DKOGGER_ANDROID_OPENSSL=OFF to build without OpenSSL.")
+        endif()
+        include("${_kogger_openssl_cmake}")
         add_android_openssl_libraries(KoggerApp)
+    else()
+        message(WARNING "KOGGER_ANDROID_OPENSSL is OFF: the APK has no OpenSSL, HTTPS/TLS will not work")
     endif()
     add_subdirectory(platform/android/src)
 elseif(WIN32)
     set_target_properties(KoggerApp PROPERTIES WIN32_EXECUTABLE ON)
+    # ── Release: CodeView debug info into KoggerApp.pdb next to the exe, no COFF symbol table in the exe ──
+    target_compile_options(KoggerApp PRIVATE "$<$<CONFIG:Release>:-g;-gcodeview>")
+    target_link_options(KoggerApp PRIVATE "$<$<CONFIG:Release>:-Wl,--pdb=;-Wl,-Xlink=-pdbaltpath:KoggerApp.pdb>")
     find_package(Qt6 REQUIRED COMPONENTS Widgets SerialPort)
     target_link_libraries(KoggerApp PRIVATE Qt6::Widgets Qt6::SerialPort opengl32
         "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/llvm-mingw-x64/libfreetype.a")
@@ -261,9 +307,12 @@ elseif(WIN32)
 elseif(UNIX)
     find_package(Qt6 REQUIRED COMPONENTS Widgets SerialPort)
     target_link_libraries(KoggerApp PRIVATE Qt6::Widgets Qt6::SerialPort)
+    target_link_options(KoggerApp PRIVATE $<$<CONFIG:Release>:-s>)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
         target_compile_definitions(KoggerApp PRIVATE LINUX_ES)
-        target_link_libraries(KoggerApp PRIVATE GLESv2 png brotlidec
+        # ── GLES only: --as-needed drops libGLX/libOpenGL that Qt6::Gui adds through OpenGL::GL; x86_64 renders with desktop GL ──
+        target_link_options(KoggerApp PRIVATE "LINKER:--as-needed")
+        target_link_libraries(KoggerApp PRIVATE GLESv2 png brotlidec z
             "${CMAKE_SOURCE_DIR}/third_party/freetype/lib/linux-aarch64/libfreetype.a")
         target_sources(KoggerApp PRIVATE platform/android/shaders.qrc)
     else()
