@@ -442,6 +442,7 @@ private:
     void notifyManualCameraInteraction();
     void beginFollowReturn();
     void cancelFollowReturn();
+    void descendToFirstFix();
     void holdFollowForContact();
     void releaseFollowAfterContact();
     void retargetFollow(const QVector3D& boatPos);
@@ -520,6 +521,8 @@ private:
     static constexpr double mouseThreshold_{ 10.0 };
 #endif
 
+    static constexpr float startupCameraHeight_{ 10000000.0f };
+    static constexpr float firstFixCameraHeight_{ 500.0f };
     static constexpr float perspectiveEdge_{ 5000.0f };
     static constexpr float nearPlanePersp_{ 1.0f };
     static constexpr float farPlanePersp_{ 20000.0f };

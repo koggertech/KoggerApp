@@ -1884,6 +1884,30 @@ void GraphicsScene3dView::cancelFollowReturn()
     }
 }
 
+void GraphicsScene3dView::descendToFirstFix()
+{
+    if (!m_camera || !datasetPtr_ || missionEditorActive_ || m_camera->getIsPerspective()
+        || datasetPtr_->getState() != Dataset::DatasetState::kConnection) {
+        return;
+    }
+
+    cancelWheelZoom();
+
+    const float startDist = m_camera->m_distToFocusPoint;
+
+    animator_.start(ChPose, anim::Follow,
+                    [this, startDist](qreal value) -> void {
+        if (!m_camera) {
+            return;
+        }
+        m_camera->setDistance(startDist * std::pow(firstFixCameraHeight_ / startDist, static_cast<float>(value)));
+        updateProjection();
+        updatePlaneGrid();
+        QQuickFramebufferObject::update();
+        onCameraMoved();
+    });
+}
+
 void GraphicsScene3dView::applyShadowSettingsToSceneRenderObjects()
 {
     auto applyFor = [this](SceneObject::RenderImplementation* impl) {
@@ -3270,6 +3294,7 @@ void GraphicsScene3dView::setDataset(Dataset *dataset)
                      this,      [this]() -> void {
                          forceUpdateDatasetLlaRef();
                          fitAllInView();
+                         descendToFirstFix();
                      }, Qt::DirectConnection);
 
     QObject::connect(datasetPtr_, &Dataset::datasetStateChanged,
@@ -4579,6 +4604,10 @@ GraphicsScene3dView::Camera::Camera(GraphicsScene3dView* viewPtr) :
     viewPtr_(viewPtr)
 {
     setMapView();
+
+    if (viewPtr_) {
+        setDistance(startupCameraHeight_);
+    }
 }
 
 GraphicsScene3dView::Camera::Camera(qreal pitch,

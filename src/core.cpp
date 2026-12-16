@@ -691,6 +691,7 @@ void Core::openLogFile(const QString& filePath, bool isAppend, bool onCustomEven
                 QMetaObject::invokeMethod(dataProcessor_, "setIsOpeningFile", Qt::QueuedConnection, Q_ARG(bool, false));
                 if (scene3dViewPtr_) {
                     scene3dViewPtr_->setIsOpeningFile(false);
+                    scene3dViewPtr_->fitAllInView();
                 }
 
                 return;
